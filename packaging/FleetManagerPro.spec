@@ -32,6 +32,7 @@ a = Analysis(
     pathex=[str(ROOT)],
     datas=[
         (str(ROOT / "fleet_manager" / "assets"), "fleet_manager/assets"),
+        (str(ROOT / "fleet_manager" / "android_api.sql"), "fleet_manager"),
         (str(ROOT / "docs"), "docs"),
         (str(ROOT / "supabase"), "supabase"),
     ],

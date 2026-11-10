@@ -3,7 +3,7 @@ import os
 
 # ───────────────────────────── CONFIG ─────────────────────────────
 APP_NAME = "Fleet Manager Pro"
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.1.2"
 DB_PATH = Path(os.environ.get("FLEET_DB", Path.home() / "fleet_manager.db"))
 CURRENCY = "$"
 DOC_WARN_DAYS = 30            # document expiry warning window
