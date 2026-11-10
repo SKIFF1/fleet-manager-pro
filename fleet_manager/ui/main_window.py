@@ -26,6 +26,7 @@ from .login import LoginDialog
 from .pre_dispatch import PreDispatchTab
 from .reports import DriverTrainingTab, FuelCalculatorTab, ReportsTab, TripSheetTab
 from .responsive import SETTINGS, TEXT_SIZES, apply_text_size
+from .updates import UpdateService
 from .vehicles import VehiclesTab
 
 def _scrollable(page: QWidget) -> QScrollArea:
@@ -153,6 +154,10 @@ class MainWindow(QMainWindow):
         self.nav.currentItemChanged.connect(self._nav_changed)
 
         self.setCentralWidget(self._build_shell())
+        self.updates = UpdateService(self)
+        self.updates.ready.connect(self._update_ready)
+        if self.updates.installer:
+            self._update_ready(self.updates.version)
         self._build_menu()
         self._build_status()
         self.apply_user()
@@ -209,6 +214,10 @@ class MainWindow(QMainWindow):
             offline.setToolTip("The cloud database could not be reached. You can view and print; changes are "
                                "disabled until you restart with the connection back.")
             hl.addWidget(offline)
+        self.update_btn = button("⬆  Update ready", lambda: self.updates.offer(), "primary",
+                                 "A new version is downloaded. Click to restart and install it now.")
+        self.update_btn.hide()
+        hl.addWidget(self.update_btn)
         self.user_label = label("", "muted")
         self.user_label.setTextFormat(Qt.TextFormat.RichText)
         hl.addWidget(self.user_label)
@@ -273,6 +282,8 @@ class MainWindow(QMainWindow):
         for i, (title, _) in enumerate(self.meta[:9]):
             view.addAction(act(title, lambda _=False, i=i: self.go(i), f"Ctrl+{i + 1}"))
         help_menu = self.menuBar().addMenu("&Help")
+        help_menu.addAction(act("Check for updates...", lambda: self.updates.check()))
+        help_menu.addSeparator()
         help_menu.addAction(act(f"About {APP_NAME}", self.about))
 
     def _build_status(self) -> None:
@@ -382,6 +393,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: Any) -> None:  # noqa: N802
         self.prefs.setValue("geometry", self.saveGeometry())
+        if self.updates.installer:  # a downloaded update installs quietly once the app is closed
+            self.updates.install(relaunch=False)  # no-op when "Restart and update" already started it
         super().closeEvent(event)
 
     def narrow(self) -> bool:
@@ -496,6 +509,10 @@ class MainWindow(QMainWindow):
         self.tracking.apply_settings()
         self.tracking.sync_all()
         self.refresh_all()
+
+    def _update_ready(self, version: str) -> None:
+        self.update_btn.setText(f"⬆  Update {version} ready")
+        self.update_btn.show()
 
     def about(self) -> None:
         QMessageBox.about(self, f"About {APP_NAME}",

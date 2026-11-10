@@ -6,6 +6,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// One version for the Windows and Android apps: APP_VERSION in fleet_manager/config.py.
+// versionCode = major*10000 + minor*100 + patch, so every release installs over the previous one.
+val appVersion: String = Regex("""APP_VERSION = "([\d.]+)"""")
+    .find(rootProject.file("../fleet_manager/config.py").readText())!!.groupValues[1]
+val appVersionCode: Int = appVersion.split(".").map { it.toInt() }.let { p ->
+    p.getOrElse(0) { 0 } * 10000 + p.getOrElse(1) { 0 } * 100 + p.getOrElse(2) { 0 }
+}
+
 android {
     namespace = "com.fleetmanagerpro.office"
     compileSdk = 36
@@ -14,8 +22,8 @@ android {
         applicationId = "com.fleetmanagerpro.office"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "2.1"
+        versionCode = appVersionCode
+        versionName = appVersion
     }
 
     signingConfigs {
@@ -45,7 +53,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 }
 
 kotlin { jvmToolchain(17) }

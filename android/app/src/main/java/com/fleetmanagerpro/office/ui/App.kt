@@ -2,7 +2,15 @@ package com.fleetmanagerpro.office.ui
 
 import android.app.Application
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -47,6 +55,9 @@ import com.fleetmanagerpro.office.data.ApiException
 import com.fleetmanagerpro.office.data.Repo
 import com.fleetmanagerpro.office.data.Session
 import com.fleetmanagerpro.office.data.Supabase
+import com.fleetmanagerpro.office.data.AppUpdate
+import com.fleetmanagerpro.office.data.Updater
+import java.io.File
 import kotlinx.coroutines.launch
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.rememberCoroutineScope
@@ -77,6 +88,47 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         private set
 
     var lastSync by mutableStateOf("")
+
+    // automatic updates: checked at start and every 6 hours; the APK downloads in the background
+    val updater = Updater(app)
+    var update by mutableStateOf<AppUpdate?>(null)
+        private set
+    var updateFile by mutableStateOf<File?>(null)
+        private set
+    var updateStatus by mutableStateOf("")
+        private set
+    private var checking = false
+
+    init {
+        runCatching { updater.cleanup() }
+        viewModelScope.launch {
+            while (true) {
+                checkUpdates(manual = false)
+                delay(6 * 3600 * 1000L)
+            }
+        }
+    }
+
+    fun checkUpdates(manual: Boolean) = viewModelScope.launch {
+        if (checking) return@launch
+        checking = true
+        if (manual) updateStatus = "Checking..."
+        try {
+            val u = updater.check()
+            if (u == null) {
+                updateStatus = if (manual) "You have the latest version." else ""
+            } else {
+                update = u
+                updateStatus = "Downloading version ${u.version}..."
+                updateFile = updater.download(u)
+                updateStatus = "Version ${u.version} is ready to install."
+            }
+        } catch (e: Exception) {
+            updateStatus = if (manual) "Could not check for updates: ${e.message ?: "no connection"}" else ""
+        } finally {
+            checking = false
+        }
+    }
 
     fun changed() { version++ }
 
@@ -130,12 +182,19 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 fun FleetApp(model: AppModel) {
     FleetTheme(model.textScale) {
         Surface(Modifier.fillMaxSize(), color = Palette.bg) {
-            val s = model.session
-            when {
-                s == null || !model.api.configured -> LoginScreen(model)
-                !s.isOffice -> WaitingForAccess(model)
-                model.settingsOpen -> SettingsScreen(model)
-                else -> MainShell(model)
+            Column(Modifier.fillMaxSize()) {
+                UpdateBanner(model)
+                // the banner already sits under the status bar, so screens below must not pad for it again
+                val below = if (model.updateFile != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier
+                Box(Modifier.weight(1f).then(below)) {
+                    val s = model.session
+                    when {
+                        s == null || !model.api.configured -> LoginScreen(model)
+                        !s.isOffice -> WaitingForAccess(model)
+                        model.settingsOpen -> SettingsScreen(model)
+                        else -> MainShell(model)
+                    }
+                }
             }
         }
     }
@@ -241,4 +300,34 @@ class LoadState<T> {
     var data by mutableStateOf<T?>(null)
     var error by mutableStateOf<String?>(null)
     var loading by mutableStateOf(true)
+}
+
+/** Shown on every screen once a new version is downloaded: one tap opens Android's installer. */
+@Composable
+fun UpdateBanner(model: AppModel) {
+    val file = model.updateFile ?: return
+    val context = androidx.compose.ui.platform.LocalContext.current
+    Row(
+        Modifier.fillMaxWidth().background(Palette.accent).statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Version ${model.update?.version ?: ""} is ready", color = Palette.bg, fontWeight = FontWeight.Bold,
+            modifier = Modifier.weight(1f))
+        TextButton(onClick = { installUpdate(model, context, file) }) {
+            Text("Install", color = Palette.bg, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+fun installUpdate(model: AppModel, context: android.content.Context, file: File) {
+    try {
+        if (!model.updater.canInstall()) {
+            model.message("Allow Fleet Manager to install updates, then come back and tap Install again.")
+            context.startActivity(model.updater.permissionIntent())
+        } else {
+            context.startActivity(model.updater.installIntent(file))
+        }
+    } catch (e: Exception) {
+        model.message("Could not open the installer: ${e.message}")
+    }
 }

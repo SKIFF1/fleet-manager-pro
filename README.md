@@ -17,6 +17,26 @@ Get the latest files from **Releases**:
 - `FleetManagerOffice-<version>.apk`: Android office app. To install it, allow "Install unknown apps"
   for your browser or file manager.
 
+## Automatic updates
+
+Both apps update themselves from the public repo
+[SKIFF1/fleet-manager-pro-releases](https://github.com/SKIFF1/fleet-manager-pro-releases). It holds only the
+installers and `latest.json`; the source code stays private.
+
+- **Windows:** checks 15 seconds after start and every 6 hours, downloads the new installer in the background
+  and checks its SHA-256. An **Update ready** button then appears at the top. Press it to restart and update
+  (about a minute; the app opens again by itself), or carry on: the update installs when you close the app.
+  **Help › Check for updates** checks straight away.
+- **Android:** checks at start and every 6 hours and downloads the new APK. An **Install** banner then appears.
+  Android always asks you to confirm an install; the first time it also asks you to allow Fleet Manager to
+  install apps. **Settings › App updates** shows the version and checks straight away.
+
+To publish an update: raise `APP_VERSION` in `fleet_manager/config.py` (the Android version follows it), then
+
+```powershell
+python packaging/release.py --notes "What changed"
+```
+
 ## Android office app: setup
 
 The Android app works on the shared Supabase database, so the Windows app must use it too.

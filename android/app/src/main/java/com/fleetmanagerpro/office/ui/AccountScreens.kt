@@ -235,6 +235,23 @@ fun SettingsScreen(model: AppModel) {
             Text("Connecting to another server signs you out.", color = Palette.warn, fontSize = 13.sp)
             ConnectPanel(model) { changingServer = false }
         }
+        Panel(title = "App updates") {
+            KeyValue("Version", com.fleetmanagerpro.office.BuildConfig.VERSION_NAME)
+            Text("New versions download automatically; you only confirm the install.",
+                color = Palette.muted, fontSize = 13.sp)
+            if (model.updateStatus.isNotBlank()) Text(model.updateStatus, fontSize = 13.sp)
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val ready = model.updateFile
+            if (ready != null) {
+                Button(onClick = { installUpdate(model, ctx, ready) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Install version ${model.update?.version ?: ""}")
+                }
+            } else {
+                OutlinedButton(onClick = { model.checkUpdates(manual = true) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Check for updates")
+                }
+            }
+        }
         Panel(title = "Text size") {
             Text("Applies on top of the phone's own font size.", color = Palette.muted, fontSize = 13.sp)
             Slider(value = model.textScale, onValueChange = model::updateTextScale, valueRange = 0.85f..1.4f, steps = 10)
