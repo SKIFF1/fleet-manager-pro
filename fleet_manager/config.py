@@ -3,7 +3,7 @@ import os
 
 # ───────────────────────────── CONFIG ─────────────────────────────
 APP_NAME = "Fleet Manager Pro"
-APP_VERSION = "2.1"
+APP_VERSION = "2.1.1"
 DB_PATH = Path(os.environ.get("FLEET_DB", Path.home() / "fleet_manager.db"))
 CURRENCY = "$"
 DOC_WARN_DAYS = 30            # document expiry warning window
@@ -127,6 +127,11 @@ QComboBox QAbstractItemView {{ color: {C['text']}; background-color: {C['panel']
 QCheckBox {{ background: transparent; spacing: 8px; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; border-radius: 4px; border: 1px solid {C['border_hi']}; background: {C['surface']}; }}
 QCheckBox::indicator:checked {{ background: {C['accent']}; border-color: {C['accent']}; }}
+QRadioButton {{ background: transparent; spacing: 8px; padding: 3px 0; }}
+QRadioButton::indicator {{ width: 16px; height: 16px; border-radius: 9px; border: 2px solid {C['muted']};
+                           background: {C['surface']}; }}
+QRadioButton::indicator:checked {{ background: {C['accent']}; border: 4px solid {C['surface']}; }}
+QRadioButton:checked {{ color: {C['text']}; font-weight: 600; }}
 
 /* ── buttons ── */
 QPushButton {{ color: {C['text']}; background-color: {C['raised']}; border: 1px solid {C['border_hi']};

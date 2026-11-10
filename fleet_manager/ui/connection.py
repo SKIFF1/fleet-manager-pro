@@ -84,11 +84,20 @@ class ConnectionDialog(QDialog):
         lay.addLayout(tools)
         lay.addWidget(self.state)
         lay.addWidget(box)
+        self._wire_auto_select()
         self._mode()
 
     def _mode(self) -> None:
-        self.local_box.setEnabled(self.local.isChecked())
-        self.server_box.setEnabled(self.server.isChecked())
+        # both sections stay editable; the unused one is only dimmed, and typing in it selects it
+        self.local_box.setStyleSheet("" if self.local.isChecked() else "QLineEdit { color: #5d6f89; }")
+        self.server_box.setStyleSheet("" if self.server.isChecked() else "QLineEdit, QSpinBox, QComboBox { color: #5d6f89; }")
+
+    def _wire_auto_select(self) -> None:
+        """Typing a server detail picks 'PostgreSQL server'; changing the file picks 'Local file'."""
+        for w in (self.host, self.dbname, self.user, self.password, self.schema):
+            w.textEdited.connect(lambda _=None: self.server.setChecked(True))
+        self.port.valueChanged.connect(lambda _=None: self.server.setChecked(True) if self.port.hasFocus() else None)
+        self.path.textEdited.connect(lambda _=None: self.local.setChecked(True))
 
     def _browse(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Database file", self.path.text(), "Database (*.db);;All files (*)",
