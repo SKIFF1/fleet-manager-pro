@@ -1,0 +1,517 @@
+package com.fleetmanagerpro.office.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.fleetmanagerpro.office.data.Check
+import com.fleetmanagerpro.office.data.Dispatch
+import com.fleetmanagerpro.office.data.Line
+import com.fleetmanagerpro.office.data.PRODUCTS
+import com.fleetmanagerpro.office.data.UNITS
+import com.fleetmanagerpro.office.data.today
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Cross-screen request, e.g. Home's "New dispatch" button. */
+object DispatchNav {
+    var newDispatch by mutableStateOf(false)
+}
+
+private const val NEW = -1
+
+@Composable
+fun DispatchesScreen(model: AppModel) {
+    var selected by remember { mutableStateOf<Int?>(null) }
+    var editing by remember { mutableStateOf<Int?>(null) }        // NEW or a dispatch id
+    var checklistFor by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(DispatchNav.newDispatch) {
+        if (DispatchNav.newDispatch) {
+            editing = NEW
+            DispatchNav.newDispatch = false
+        }
+    }
+    editing?.let { id ->
+        DispatchForm(model, if (id == NEW) null else id, onClose = { saved ->
+            editing = null
+            if (saved != null) selected = saved
+        })
+        return
+    }
+    checklistFor?.let { id ->
+        ChecklistScreen(model, id) { checklistFor = null }
+        return
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val twoPane = maxWidth >= 840.dp
+        if (twoPane) {
+            Row(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(0.42f).fillMaxHeight()) {
+                    DispatchList(model, selected, onOpen = { selected = it }, onNew = { editing = NEW })
+                }
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Palette.border))
+                Box(Modifier.weight(0.58f).fillMaxHeight()) {
+                    val id = selected
+                    if (id == null) Empty("Select a dispatch")
+                    else DispatchDetail(model, id, null, { editing = id }, { checklistFor = id })
+                }
+            }
+        } else {
+            val id = selected
+            if (id == null) DispatchList(model, null, onOpen = { selected = it }, onNew = { editing = NEW })
+            else {
+                BackHandler { selected = null }
+                DispatchDetail(model, id, onBack = { selected = null }, { editing = id }, { checklistFor = id })
+            }
+        }
+    }
+}
+
+@Composable
+private fun DispatchList(model: AppModel, selected: Int?, onOpen: (Int) -> Unit, onNew: () -> Unit) {
+    var filter by remember { mutableStateOf<String?>("Open") }
+    var search by remember { mutableStateOf("") }
+    val state = rememberLoad(model, "dispatches") { model.repo.dispatches() }
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            OutlinedTextField(search, { search = it }, placeholder = { Text("Search ref, truck, driver, route") },
+                singleLine = true, modifier = Modifier.fillMaxWidth().padding(12.dp, 8.dp, 12.dp, 0.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Open", "Planned", "In transit", "Completed", null).forEach { f ->
+                    FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f ?: "All") })
+                }
+            }
+            ErrorText(state.error)
+            val all = state.data
+            if (all == null) {
+                if (state.loading) Loading()
+                return@Column
+            }
+            val q = search.trim().lowercase()
+            val rows = all.filter { d ->
+                (filter == null || d.status == filter || (filter == "Open" && d.status in listOf("Planned", "In transit"))) &&
+                    (q.isEmpty() || listOf(d.ref, d.reg, d.driver, d.origin, d.destination, d.product, d.customer)
+                        .any { it.lowercase().contains(q) })
+            }
+            if (rows.isEmpty()) Empty("No dispatches")
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp, 4.dp, 12.dp, 88.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(rows, key = { it.id }) { d -> DispatchCard(d, d.id == selected) { onOpen(d.id) } }
+            }
+        }
+        ExtendedFloatingActionButton(onClick = onNew, icon = { Icon(Icons.Filled.Add, null) },
+            text = { Text("New dispatch") }, modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp))
+    }
+}
+
+@Composable
+private fun DispatchCard(d: Dispatch, selected: Boolean, onClick: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Palette.raised else Palette.surface)
+            .border(1.dp, if (selected) Palette.accent else Palette.border, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(d.ref, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            StatusChip(d.status)
+        }
+        Text("${d.reg} · ${d.driver} · ${d.date}", color = Palette.muted, fontSize = 13.sp, maxLines = 1,
+            overflow = TextOverflow.Ellipsis)
+        Text("${d.origin} → ${d.destination}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("${fmt(d.tonnage, 2)} t · ${d.product} · ${d.lineCount} line(s) · checks ${d.checksDone}/21" +
+            if (d.checkFails > 0) " · ${d.checkFails} defect(s)" else "",
+            color = if (d.checkFails > 0) Palette.bad else Palette.muted, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun DispatchDetail(model: AppModel, id: Int, onBack: (() -> Unit)?, onEdit: () -> Unit, onChecklist: () -> Unit) {
+    val state = rememberLoad(model, "dispatch-$id") { model.repo.dispatch(id) to model.repo.lines(id) }
+    val docs = rememberLoad(model, "dispatch-docs-$id") { model.repo.documents("dispatch", id) }
+    var completing by remember { mutableStateOf(false) }
+    var confirmStart by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val picker = rememberFilePicker { f ->
+        model.run({ model.message("Document attached"); model.changed() }) {
+            model.repo.addDocument(JSONObject().put("doc_type", "Waybill / invoice").put("entity_type", "dispatch")
+                .put("entity_id", id).put("title", f.filename), f.bytes, f.filename, f.mime)
+        }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ErrorText(state.error)
+        val (d, lines) = state.data ?: run { if (state.loading) Loading(); return@Column }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            Column(Modifier.weight(1f)) {
+                Text(d.ref, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("${d.origin} → ${d.destination}", color = Palette.muted)
+            }
+            StatusChip(d.status)
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (d.status == "Planned") OutlinedButton(onClick = { confirmStart = true }) { Text("▶ Start trip") }
+            if (d.status in listOf("Planned", "In transit")) Button(onClick = { completing = true }) { Text("✓ Complete trip") }
+            OutlinedButton(onClick = onChecklist) { Text("Checklist ${d.checksDone}/21") }
+            if (d.status != "Completed") OutlinedButton(onClick = onEdit) { Text("Edit") }
+        }
+        Panel(title = "Trip") {
+            AdaptiveGrid(listOf(
+                { m -> KeyValue("Date", d.date, m) }, { m -> KeyValue("Truck", d.reg, m) },
+                { m -> KeyValue("Driver", d.driver, m) }, { m -> KeyValue("Customer", d.customer, m) },
+                { m -> KeyValue("Load", "${fmt(d.tonnage, 3)} t of ${fmt(d.capacity)} t", m) },
+                { m -> KeyValue("Distance", "${fmt(d.distanceKm)} km", m) },
+            ), minItemWidth = 140.dp)
+            if (d.completedBy.isNotBlank()) Text("Completed by ${d.completedBy} at ${d.completedAt}", color = Palette.ok)
+            if (d.notes.isNotBlank()) Text(d.notes, color = Palette.muted)
+        }
+        Panel(title = "Load lines (${lines.size})") {
+            lines.forEachIndexed { i, l ->
+                Row {
+                    Text("${i + 1}. ${l.product}", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text("${fmt(l.quantity)} ${l.unit} · ${fmt(l.weightT, 3)} t")
+                }
+                if (l.description.isNotBlank()) Text(l.description, color = Palette.muted, fontSize = 13.sp)
+            }
+        }
+        Panel(title = "Documents") {
+            val list = docs.data.orEmpty()
+            if (list.isEmpty()) Text("No documents yet", color = Palette.muted)
+            list.forEach { doc ->
+                Row(Modifier.fillMaxWidth().clickable {
+                    model.run { openBytes(context, model.repo.documentBytes(doc), doc.filename, doc.mime) }
+                }.padding(vertical = 6.dp)) {
+                    Text(doc.type, color = Palette.muted, fontSize = 13.sp, modifier = Modifier.width(130.dp))
+                    Text(doc.title, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = picker.takePhoto) { Text("Photo") }
+                OutlinedButton(onClick = picker.pickFile) { Text("Attach file") }
+            }
+        }
+    }
+    if (confirmStart) Confirm("Start trip", "Mark this dispatch as in transit now?", "Start trip", onConfirm = {
+        model.run({ model.message("Trip started"); model.changed() }) { model.repo.startTrip(id) }
+    }, onDismiss = { confirmStart = false })
+    if (completing) state.data?.first?.let { d -> CompleteTripDialog(model, d) { completing = false } }
+}
+
+@Composable
+private fun CompleteTripDialog(model: AppModel, d: Dispatch, onClose: () -> Unit) {
+    val vehicles = rememberLoad(model, "vehicles-for-complete") { model.repo.vehicles() }
+    val odo = vehicles.data?.firstOrNull { it.id == d.vehicleId }?.odometer ?: 0.0
+    var start by remember(odo) { mutableStateOf(odo) }
+    var end by remember(odo) { mutableStateOf(odo + d.distanceKm) }
+    var fuelL by remember { mutableStateOf(0.0) }
+    var fuelCost by remember { mutableStateOf(0.0) }
+    var delivered by remember { mutableStateOf(true) }
+    var notes by remember { mutableStateOf("") }
+    var pod by remember { mutableStateOf<PickedFile?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val picker = rememberFilePicker { pod = it }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onClose() }, containerColor = Palette.panel,
+        title = { Text("Complete trip ${d.ref}") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                NumberField("Start odometer", start, { start = it }, Modifier.fillMaxWidth(), "km")
+                NumberField("End odometer", end, { end = it }, Modifier.fillMaxWidth(), "km")
+                Text(if (end >= start) "Trip distance ${fmt(end - start, 0)} km (planned ${fmt(d.distanceKm, 0)} km)"
+                     else "End odometer is lower than start", color = if (end >= start) Palette.muted else Palette.bad,
+                    fontSize = 13.sp)
+                NumberField("Fuel used", fuelL, { fuelL = it }, Modifier.fillMaxWidth(), "L")
+                NumberField("Fuel cost", fuelCost, { fuelCost = it }, Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(delivered, { delivered = it })
+                    Text("Delivered in full and in good condition")
+                }
+                OutlinedTextField(notes, { notes = it }, label = { Text("Delivery notes") }, modifier = Modifier.fillMaxWidth())
+                Text(pod?.let { "Proof of delivery: ${it.filename}" } ?: "No proof of delivery attached yet",
+                    color = if (pod == null) Palette.warn else Palette.ok, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = picker.takePhoto) { Text("Photo of POD") }
+                    TextButton(onClick = picker.pickFile) { Text("File") }
+                }
+            }
+        },
+        confirmButton = {
+            Button(enabled = !busy && end >= start, onClick = {
+                busy = true
+                model.run({ model.message("Trip ${d.ref} completed"); model.changed(); onClose() }) {
+                    try {
+                        pod?.let { f ->
+                            model.repo.addDocument(JSONObject().put("doc_type", "Delivery note / POD")
+                                .put("entity_type", "dispatch").put("entity_id", d.id).put("title", "POD ${d.ref}"),
+                                f.bytes, f.filename, f.mime)
+                        }
+                        model.repo.completeTrip(d.id, start, end, fuelL, fuelCost, delivered, notes)
+                    } finally {
+                        busy = false
+                    }
+                }
+            }) { Text(if (busy) "Saving..." else "Complete trip") }
+        },
+        dismissButton = { TextButton(onClick = onClose, enabled = !busy) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun DispatchForm(model: AppModel, id: Int?, onClose: (Int?) -> Unit) {
+    val refs = rememberLoad(model, "form-refs") { model.repo.vehicles() to model.repo.drivers() }
+    val existing = rememberLoad(model, "form-$id") { id?.let { model.repo.dispatch(it) to model.repo.lines(it) } }
+    BackHandler { onClose(null) }
+    val data = refs.data
+    if (data == null || (id != null && existing.data == null)) {
+        Column(Modifier.padding(14.dp)) { ErrorText(refs.error ?: existing.error); if (refs.loading || existing.loading) Loading() }
+        return
+    }
+    val (vehicles, drivers) = data
+    val d = existing.data?.first
+    var ref by remember { mutableStateOf(d?.ref ?: "DSP-" + SimpleDateFormat("yyMMdd-HHmm", Locale.US).format(Date())) }
+    var date by remember { mutableStateOf(d?.date ?: today()) }
+    var vehicle by remember { mutableStateOf(vehicles.firstOrNull { it.id == d?.vehicleId }) }
+    var driver by remember { mutableStateOf(drivers.firstOrNull { it.id == d?.driverId }) }
+    var origin by remember { mutableStateOf(d?.origin ?: "") }
+    var dest by remember { mutableStateOf(d?.destination ?: "") }
+    var customer by remember { mutableStateOf(d?.customer ?: "") }
+    var distance by remember { mutableStateOf(d?.distanceKm ?: 0.0) }
+    var revenue by remember { mutableStateOf(d?.revenue ?: 0.0) }
+    var driverCost by remember { mutableStateOf(d?.driverCost ?: 0.0) }
+    var tolls by remember { mutableStateOf(d?.tollCost ?: 0.0) }
+    var other by remember { mutableStateOf(d?.otherCost ?: 0.0) }
+    var notes by remember { mutableStateOf(d?.notes ?: "") }
+    val lines = remember { mutableStateListOf<Line>().apply { addAll(existing.data?.second?.ifEmpty { null } ?: listOf(Line())) } }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    val tonnes = lines.sumOf { it.normalized().weightT }
+    val cap = vehicle?.capacity ?: 0.0
+    Column(Modifier.fillMaxSize().imePadding()) {
+        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { onClose(null) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            Text(if (id == null) "New dispatch" else "Edit ${d?.ref}", fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f))
+            Button(enabled = !busy, onClick = {
+                error = when {
+                    ref.isBlank() || vehicle == null || driver == null -> "Dispatch ref, truck and driver are required."
+                    lines.any { it.product.isBlank() } -> "Every load line needs a product."
+                    else -> null
+                }
+                if (error != null) return@Button
+                busy = true
+                val header = JSONObject().put("ref", ref.trim()).put("date", date).put("vehicle_id", vehicle!!.id)
+                    .put("driver_id", driver!!.id).put("origin", origin).put("destination", dest).put("customer", customer)
+                    .put("distance_km", distance).put("revenue", revenue).put("driver_cost", driverCost)
+                    .put("toll_cost", tolls).put("other_cost", other).put("notes", notes)
+                model.run {
+                    try {
+                        val saved = model.repo.saveDispatch(id, header, lines.toList())
+                        model.message("Dispatch ${ref.trim()} saved")
+                        model.changed()
+                        onClose(saved)
+                    } catch (e: com.fleetmanagerpro.office.data.ApiException) {
+                        error = e.message
+                    } finally {
+                        busy = false
+                    }
+                }
+            }) { Text(if (busy) "Saving..." else "Save") }
+        }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            ErrorText(error)
+            Panel(title = "Trip") {
+                AdaptiveGrid(listOf(
+                    { m -> OutlinedTextField(ref, { ref = it }, label = { Text("Dispatch ref *") }, singleLine = true, modifier = m) },
+                    { m -> OutlinedTextField(date, { date = it }, label = { Text("Date (YYYY-MM-DD)") }, singleLine = true, modifier = m) },
+                    { m -> Dropdown("Truck *", vehicles.filter { it.status != "Retired" }, vehicle,
+                        { "${it.reg} · ${it.model} · ${fmt(it.capacity)} t" + if (it.status != "Active") " (${it.status})" else "" },
+                        { vehicle = it }, m) },
+                    { m -> Dropdown("Driver *", drivers.filter { it.status == "Active" }, driver, { it.name }, { driver = it }, m) },
+                    { m -> OutlinedTextField(origin, { origin = it }, label = { Text("Origin") }, singleLine = true, modifier = m) },
+                    { m -> OutlinedTextField(dest, { dest = it }, label = { Text("Destination") }, singleLine = true, modifier = m) },
+                    { m -> OutlinedTextField(customer, { customer = it }, label = { Text("Customer") }, singleLine = true, modifier = m) },
+                ), minItemWidth = 260.dp)
+            }
+            Panel(title = "Load lines") {
+                lines.forEachIndexed { i, l ->
+                    LineEditor(i, l, onChange = { lines[i] = it }, onRemove = { if (lines.size > 1) lines.removeAt(i) })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val over = cap > 0 && tonnes > cap
+                    Text("${lines.size} line(s) · ${fmt(tonnes, 3)} t" + if (cap > 0) " of ${fmt(cap)} t (${(tonnes / cap * 100).toInt()}%)" else "",
+                        color = if (over) Palette.bad else Palette.ok, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = { lines.add(Line(product = lines.last().product)) }) { Text("+ Add line") }
+                }
+            }
+            Panel(title = "Costing & notes") {
+                AdaptiveGrid(listOf(
+                    { m -> NumberField("Distance", distance, { distance = it }, m, "km") },
+                    { m -> NumberField("Revenue", revenue, { revenue = it }, m) },
+                    { m -> NumberField("Driver cost", driverCost, { driverCost = it }, m) },
+                    { m -> NumberField("Tolls & border", tolls, { tolls = it }, m) },
+                    { m -> NumberField("Other costs", other, { other = it }, m) },
+                ), minItemWidth = 150.dp)
+                OutlinedTextField(notes, { notes = it }, label = { Text("Notes") }, modifier = Modifier.fillMaxWidth())
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun LineEditor(index: Int, line: Line, onChange: (Line) -> Unit, onRemove: () -> Unit) {
+    val n = line.normalized()
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Palette.panel).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Line ${index + 1}", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            IconButton(onClick = onRemove) { Icon(Icons.Filled.Delete, "Remove line", tint = Palette.bad) }
+        }
+        AdaptiveGrid(listOf(
+            { m -> Dropdown("Product", PRODUCTS, line.product, { it }, { onChange(line.copy(product = it)) }, m) },
+            { m -> OutlinedTextField(line.description, { onChange(line.copy(description = it)) }, label = { Text("Details") },
+                singleLine = true, modifier = m) },
+            { m -> Dropdown("Unit", UNITS, line.unit, { it }, { onChange(line.copy(unit = it)) }, m) },
+            { m -> NumberField("Quantity", line.quantity, { onChange(line.copy(quantity = it)) }, m) },
+            { m ->
+                if (line.unit == "t" || line.unit == "kg") KeyValue("Weight", "${fmt(n.weightT, 3)} t", m.padding(top = 8.dp))
+                else NumberField("Weight", line.weightT, { onChange(line.copy(weightT = it)) }, m, "t")
+            },
+        ), minItemWidth = 150.dp, spacing = 8.dp)
+    }
+}
+
+@Composable
+private fun ChecklistScreen(model: AppModel, dispatchId: Int, onClose: () -> Unit) {
+    BackHandler(onBack = onClose)
+    val state = rememberLoad(model, "checks-$dispatchId") { model.repo.checks(dispatchId) }
+    val head = rememberLoad(model, "checks-head-$dispatchId") { model.repo.dispatch(dispatchId) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            Column(Modifier.weight(1f)) {
+                Text("Pre-dispatch checklist", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                head.data?.let { Text("${it.ref} · ${it.reg} · ${it.driver}", color = Palette.muted, fontSize = 13.sp) }
+            }
+        }
+        ErrorText(state.error)
+        val checks = state.data ?: run { if (state.loading) Loading(); return@Column }
+        val done = checks.count { it.status != "Not checked" }
+        val fails = checks.count { it.status == "Fail" }
+        Text("$done/${checks.size} checked · $fails defect(s) · ticks save immediately in your name",
+            color = if (fails > 0) Palette.bad else if (done == checks.size) Palette.ok else Palette.warn,
+            modifier = Modifier.padding(horizontal = 16.dp))
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val cols = if (maxWidth >= 900.dp) 2 else 1  // tablets: both lists side by side
+            val groups = checks.groupBy { it.category }.toList()
+            Row(Modifier.fillMaxSize()) {
+                groups.chunked((groups.size + cols - 1) / cols).forEach { chunk ->
+                    Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        chunk.forEach { (category, items) ->
+                            Panel {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("$category (${items.size})", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = {
+                                        model.run({ model.changed() }) { model.repo.tickAll(dispatchId, category) }
+                                    }) { Text("Tick all OK") }
+                                }
+                                items.forEach { c -> CheckRow(model, dispatchId, c) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CheckRow(model: AppModel, dispatchId: Int, c: Check) {
+    var note by remember(c.notes) { mutableStateOf(c.notes) }
+    var defect by remember(c.status) { mutableStateOf(c.status == "Fail") }
+    val initials = c.checkedBy.replace("(mobile)", "").split(" ").filter { it.isNotBlank() }.take(3)
+        .joinToString("") { it.first().uppercase() }
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = c.status == "Pass", onCheckedChange = { on ->
+                model.run({ model.changed() }) {
+                    model.repo.setCheck(dispatchId, c.item, if (on) "Pass" else "Not checked", "")
+                }
+            })
+            Text(c.item, modifier = Modifier.weight(1f), fontSize = 14.sp)
+            if (c.checkedBy.isNotBlank()) Text("$initials ${c.checkedAt.drop(11).take(5)}", color = Palette.muted, fontSize = 11.sp)
+            Checkbox(checked = defect, onCheckedChange = { on ->
+                defect = on
+                if (!on) model.run({ model.changed() }) { model.repo.setCheck(dispatchId, c.item, "Not checked", "") }
+            }, colors = CheckboxDefaults.colors(checkedColor = Palette.bad, uncheckedColor = Palette.bad.copy(alpha = 0.6f)))
+            Text("Defect", color = Palette.bad, fontSize = 12.sp)
+        }
+        if (defect) Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(note, { note = it }, placeholder = { Text("Describe the defect") }, singleLine = true,
+                modifier = Modifier.weight(1f))
+            TextButton(enabled = note.isNotBlank(), onClick = {
+                model.run({ model.changed() }) { model.repo.setCheck(dispatchId, c.item, "Fail", note) }
+            }) { Text("Save") }
+        }
+    }
+}

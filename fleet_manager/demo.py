@@ -1,0 +1,113 @@
+import random
+from datetime import date, datetime, timedelta
+
+from .config import PRODUCT_LINES
+from .database import Database
+from .documents import add_bytes
+from .records import _exp
+from .ui.gps import simulate_track
+
+def seed_demo(db: Database) -> None:
+    if db.one("SELECT 1 AS x FROM vehicles"):
+        return
+    rnd = random.Random(7)
+    today = date.today()
+    specs = [("ABC 1234", "Isuzu FTR 800", 8.0, 60000, 5.2), ("ADH 5678", "Hino 500", 10.0, 150000, 4.4),
+             ("AEF 9012", "Scania R450", 28.0, 240000, 2.7), ("AGK 3456", "Isuzu NPR", 4.0, 40000, 7.0)]
+    routes = [("Harare", "Bulawayo", 440), ("Harare", "Mutare", 265), ("Bulawayo", "Mutare", 560),
+              ("Harare", "Gweru", 275), ("Harare", "Chitungwiza", 30), ("Bulawayo", "Victoria Falls", 440)]
+    vids: list[int] = []
+    for reg, model, cap, odo, _ in specs:
+        vids.append(db.x(
+            """INSERT INTO vehicles (reg, model, capacity_t, fuel_type, odometer, service_interval_km, service_interval_days,
+               last_service_km, last_service_date, licence_expiry, insurance_expiry, cof_expiry, status)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'Active')""",
+            (reg, model, cap, "Diesel", odo, 10000, 180, odo - 4000, _exp(-45), _exp(rnd.randint(-5, 200)),
+             _exp(rnd.randint(10, 300)), _exp(rnd.randint(20, 300)))))
+        db.x("INSERT INTO service_logs (vehicle_id, date, odometer, description, cost) VALUES (?,?,?,?,?)",
+             (vids[-1], _exp(-45), odo - 4000, "Full service", 350.0))
+    dids = [db.x("INSERT INTO drivers (name, licence_no, licence_class, licence_expiry, medical_expiry, phone) VALUES (?,?,?,?,?,?)",
+                 (n, f"DL-{10000 + i * 111}", "Class 2", _exp(rnd.randint(-10, 400)), _exp(rnd.randint(-10, 300)), "")) 
+            for i, n in enumerate(["Tendai Moyo", "Farai Ncube", "Blessing Dube", "Tatenda Sibanda"])]
+    odo_now = [s[3] for s in specs]
+    since_fill = [0.0] * len(specs)
+    n_ref = 1
+    for back in range(60, -1, -1):
+        d = today - timedelta(days=back)
+        for k, vid in enumerate(vids):
+            if rnd.random() > 0.65:
+                continue
+            o, dest, one_way = rnd.choice(routes)
+            cap, kmpl = specs[k][2], specs[k][4]
+            dist = float(one_way * 2)
+            ton = round(cap * rnd.uniform(0.35, 1.08), 1)
+            status = "Completed" if back > 0 else rnd.choice(["Planned", "In transit"])
+            db.x("""INSERT INTO dispatches (ref, date, vehicle_id, driver_id, origin, destination, product_line, tonnage,
+                    distance_km, revenue, driver_cost, toll_cost, other_cost, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 (f"DSP-{n_ref:04d}", d.isoformat(), vid, dids[k], o, dest, rnd.choice(PRODUCT_LINES), ton, dist,
+                  round(dist * (0.55 + ton * 0.06), 2), round(20 + dist * 0.05, 2), round(dist * 0.03, 2),
+                  rnd.choice([0, 0, 0, 10, 25, 40, 350]), status))
+            n_ref += 1
+            odo_now[k] += dist
+            since_fill[k] += dist
+            if since_fill[k] >= 700:
+                litres = since_fill[k] / kmpl * rnd.uniform(0.95, 1.05)
+                db.x("INSERT INTO fuel_logs (vehicle_id, date, litres, cost, odometer, station) VALUES (?,?,?,?,?,?)",
+                     (vid, d.isoformat(), round(litres, 1), round(litres * rnd.uniform(1.55, 1.75), 2), odo_now[k], "Main depot"))
+                since_fill[k] = 0.0
+    depots = ["Harare", "Harare", "Bulawayo", "Harare"]
+    for k, (vid, odo) in enumerate(zip(vids, odo_now)):
+        # recent services so the fleet shows a mix of OK / due soon / overdue rather than all overdue
+        svc_km = odo - (2500, 9400, 11200, 6000)[k % 4]
+        svc_date = (today - timedelta(days=(30, 160, 120, 60)[k % 4])).isoformat()
+        db.x("INSERT INTO service_logs (vehicle_id, date, odometer, description, cost) VALUES (?,?,?,?,?)",
+             (vid, svc_date, svc_km, "Interim service - oil, filters, brake check", 220.0))
+        db.x("""UPDATE vehicles SET odometer=?, last_service_km=?, last_service_date=?, tracker_id=?, home_depot=?,
+                speed_limit_kmh=?, report_interval_s=?, vehicle_type=?, engine_size_l=?, payload_kg=? WHERE id=?""",
+             (odo, svc_km, svc_date, f"TRK-{860000 + vid * 1379}", depots[k], 80 if specs[k][2] >= 10 else 90, 300,
+              "Heavy duty" if specs[k][2] >= 8 else "Light duty", specs[k][2] * 0.6 + 2.5, specs[k][2] * 1000, vid))
+        # the last vehicle stopped reporting a few hours ago so the fleet shows a mix of tracking states
+        simulate_track(db, vid, n=120, end=datetime.now() - timedelta(hours=5) if k == len(vids) - 1 else None)
+        reg = specs[k][0]
+        for days_ago, kind, msg in ((60, "Note", f"{reg} commissioned at {depots[k]} depot"),
+                                    (45, "Service", f"Full service at {specs[k][3] - 4000:,.0f} km"),
+                                    (rnd.randint(3, 20), "Inspection", "Pre-trip inspection passed, no defects"),
+                                    (rnd.randint(0, 2), "Tracking", "GPS tracker online and reporting every 5 min")):
+            db.x("INSERT INTO vehicle_updates (vehicle_id, ts, kind, message, author) VALUES (?,?,?,?,?)",
+                 (vid, (datetime.now() - timedelta(days=days_ago, hours=rnd.randint(0, 8))).strftime("%Y-%m-%d %H:%M:%S"),
+                  kind, msg, "Fleet controller"))
+    db.x("UPDATE vehicles SET status='In workshop' WHERE id=?", (vids[1],))
+    # every dispatch gets a load line; drivers get app emails; most fuel fills get a receipt (POP)
+    db.x("""INSERT INTO dispatch_lines (dispatch_id, line_no, product, description, unit, quantity, weight_t)
+            SELECT id, 1, product_line, '', 't', tonnage, tonnage FROM dispatches""")
+    for i, n in enumerate(["tendai", "farai", "blessing", "tatenda"]):
+        db.x("UPDATE drivers SET email=? WHERE id=?", (f"{n}@drivers.example.com", dids[i]))
+    fills = db.q("SELECT f.id, f.date, f.litres, f.cost, f.station, v.reg FROM fuel_logs f "
+                 "JOIN vehicles v ON v.id=f.vehicle_id ORDER BY f.date, f.id")
+    for f in fills[:-3]:
+        add_bytes(db, _receipt_pdf(f), f"receipt_{f['reg'].replace(' ', '')}_{f['date']}.pdf", "Fuel receipt (POP)",
+                  "fuel", f["id"], title=f"Fuel receipt {f['reg']} {f['date']}", uploaded_by="Demo data")
+    if not db.one("SELECT 1 AS x FROM tracking_providers"):
+        db.x("INSERT INTO tracking_providers (name, kind, enabled, is_primary) VALUES ('Demo simulator', 'simulator', 1, 1)")
+    db.log_update(vids[1], "Status", "Status changed from Active to In workshop - brake pads and clutch")
+
+
+def _receipt_pdf(f: dict) -> bytes:
+    """Tiny one-page PDF receipt so demo fuel fills have a proof of payment to open."""
+    nl = "\n"
+    lines = ["FUEL RECEIPT", f"Station: {f['station']}", f"Date: {f['date']}", f"Vehicle: {f['reg']}",
+             f"Litres: {f['litres']:.1f}", f"Amount: {f['cost']:.2f}"]
+    text = "BT /F1 14 Tf 60 760 Td " + " 0 -22 Td ".join(f"({x}) Tj" for x in lines) + " ET"
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 842] /Contents 4 0 R "
+            "/Resources << /Font << /F1 5 0 R >> >> >>",
+            f"<< /Length {len(text)} >>{nl}stream{nl}{text}{nl}endstream",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, offsets = "%PDF-1.4" + nl, []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj{nl}{o}{nl}endobj{nl}"
+    xref = len(out)
+    out += f"xref{nl}0 {len(objs) + 1}{nl}0000000000 65535 f {nl}" + "".join(f"{o:010d} 00000 n {nl}" for o in offsets)
+    out += f"trailer{nl}<< /Size {len(objs) + 1} /Root 1 0 R >>{nl}startxref{nl}{xref}{nl}%%EOF{nl}"
+    return out.encode("latin-1")

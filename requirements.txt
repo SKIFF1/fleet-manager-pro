@@ -1,0 +1,3 @@
+PySide6>=6.5
+# PostgreSQL / Supabase database (Settings > Database). Not needed for a local database file.
+psycopg[binary]>=3.1

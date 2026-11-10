@@ -1,0 +1,310 @@
+-- Fleet Manager Pro: Android office app access through the Supabase Data API (schema "fleet").
+-- Applied by the Windows app (Settings > Mobile app > Enable Android access) while it is connected to the
+-- Supabase database. Safe to re-apply. The Windows app connects as the database owner, so the row-level
+-- security below never restricts it; it only governs Android (Data API) access.
+--
+-- Access: a Supabase Auth account whose app_metadata.role is 'office' or 'admin'. Grant it from the Windows app
+-- (Settings > Mobile app > Android accounts).
+
+create or replace function fleet.is_office() returns boolean language sql stable as $$
+  select coalesce((auth.jwt() -> 'app_metadata' ->> 'role') in ('office', 'admin'), false)
+$$;
+
+create or replace function fleet.actor() returns text language sql stable as $$
+  select coalesce(nullif(auth.jwt() -> 'user_metadata' ->> 'full_name', ''), auth.jwt() ->> 'email', 'Android user')
+$$;
+
+create or replace function fleet.require_office() returns void language plpgsql stable as $$
+begin
+  if not fleet.is_office() then
+    raise exception 'This account has no office access. Ask an administrator to grant it.' using errcode = '42501';
+  end if;
+end $$;
+
+grant usage on schema fleet to authenticated;
+revoke all on schema fleet from anon;
+
+-- documents uploaded from Android live in Storage; the row keeps the path instead of the bytes
+alter table fleet.documents add column if not exists storage_path text;
+
+do $$
+declare t text;
+begin
+  -- operational data: office accounts can read and write
+  foreach t in array array['vehicles', 'drivers', 'dispatches', 'dispatch_lines', 'fuel_logs', 'service_logs',
+                           'gps_points', 'vehicle_updates', 'trip_sheets', 'trip_activities', 'driver_training',
+                           'dispatch_checks', 'dispatch_handover', 'documents'] loop
+    execute format('alter table fleet.%I enable row level security', t);
+    execute format('drop policy if exists office_all on fleet.%I', t);
+    execute format('create policy office_all on fleet.%I for all to authenticated '
+                   'using (fleet.is_office()) with check (fleet.is_office())', t);
+    execute format('grant select, insert, update, delete on fleet.%I to authenticated', t);
+    execute format('revoke all on fleet.%I from anon', t);
+  end loop;
+  -- sign-in accounts, settings and integration secrets never leave the database through the API
+  foreach t in array array['users', 'app_settings', 'tracking_providers', 'tracking_devices', 'mobile_imports'] loop
+    execute format('alter table fleet.%I enable row level security', t);
+    execute format('revoke all on fleet.%I from anon, authenticated', t);
+  end loop;
+end $$;
+
+grant usage, select on all sequences in schema fleet to authenticated;
+
+-- ── read models for the app (security_invoker: the caller's row-level security applies) ──
+create or replace view fleet.v_dispatches with (security_invoker = true) as
+  select d.*, v.reg, v.capacity_t, dr.name as driver,
+         (select count(*) from fleet.dispatch_lines l where l.dispatch_id = d.id) as line_count,
+         (select count(*) from fleet.documents x where x.entity_type = 'dispatch' and x.entity_id = d.id) as doc_count,
+         (select count(*) from fleet.dispatch_checks c where c.dispatch_id = d.id and c.status <> 'Not checked') as checks_done,
+         (select count(*) from fleet.dispatch_checks c where c.dispatch_id = d.id and c.status = 'Fail') as check_fails
+  from fleet.dispatches d join fleet.vehicles v on v.id = d.vehicle_id join fleet.drivers dr on dr.id = d.driver_id;
+
+create or replace view fleet.v_vehicles with (security_invoker = true) as
+  select v.id, v.reg, v.model, v.vehicle_type, v.capacity_t, v.odometer, v.status, v.home_depot, v.tracker_id,
+         v.licence_expiry, v.insurance_expiry, v.cof_expiry, v.last_service_km, v.service_interval_km,
+         v.last_service_date, v.service_interval_days,
+         g.ts as last_fix, g.speed as last_speed, g.lat as last_lat, g.lon as last_lon
+  from fleet.vehicles v
+  left join lateral (select ts, speed, lat, lon from fleet.gps_points p where p.vehicle_id = v.id
+                     order by ts desc limit 1) g on true;
+
+create or replace view fleet.v_fuel with (security_invoker = true) as
+  select f.*, v.reg, dr.name as driver,
+         exists (select 1 from fleet.documents x where x.entity_type = 'fuel' and x.entity_id = f.id
+                 and x.doc_type = 'Fuel receipt (POP)') as has_pop
+  from fleet.fuel_logs f join fleet.vehicles v on v.id = f.vehicle_id left join fleet.drivers dr on dr.id = f.driver_id;
+
+create or replace view fleet.v_documents with (security_invoker = true) as
+  select x.id, x.title, x.doc_type, x.entity_type, x.entity_id, x.filename, x.mime, x.size_bytes, x.expiry_date,
+         x.notes, x.uploaded_by, x.uploaded_at, x.source, x.storage_path,
+         case x.entity_type
+           when 'driver' then 'Driver: ' || (select name from fleet.drivers where id = x.entity_id)
+           when 'vehicle' then 'Vehicle: ' || (select reg from fleet.vehicles where id = x.entity_id)
+           when 'dispatch' then 'Dispatch: ' || (select ref from fleet.dispatches where id = x.entity_id)
+           when 'fuel' then 'Fuel fill: ' || (select v.reg || ' ' || f.date from fleet.fuel_logs f
+                                               join fleet.vehicles v on v.id = f.vehicle_id where f.id = x.entity_id)
+           when 'trip' then 'Trip sheet #' || x.entity_id
+           else 'Company' end as owner
+  from fleet.documents x;
+
+grant select on fleet.v_dispatches, fleet.v_vehicles, fleet.v_fuel, fleet.v_documents to authenticated;
+
+-- ── actions (one transaction each, same rules as the Windows app) ──
+create or replace function fleet.company_name() returns text language sql stable security definer
+  set search_path = fleet as $$
+  select case when fleet.is_office() then (select value from fleet.app_settings where key = 'company_name') end
+$$;
+
+create or replace function fleet.save_dispatch(p jsonb) returns integer language plpgsql as $$
+declare
+  v_id integer := nullif(p ->> 'id', '')::integer;
+  v_lines jsonb := coalesce(p -> 'lines', '[]'::jsonb);
+  v_t double precision;
+  v_prod text;
+begin
+  perform fleet.require_office();
+  if coalesce(p ->> 'ref', '') = '' or (p ->> 'vehicle_id') is null or (p ->> 'driver_id') is null then
+    raise exception 'Dispatch ref, truck and driver are required';
+  end if;
+  if jsonb_array_length(v_lines) = 0 then
+    raise exception 'A dispatch needs at least one load line';
+  end if;
+  if exists (select 1 from jsonb_array_elements(v_lines) l where coalesce(l ->> 'product', '') = '') then
+    raise exception 'Every load line needs a product';
+  end if;
+  select coalesce(sum((l ->> 'weight_t')::double precision), 0),
+         case when count(distinct l ->> 'product') = 1 then max(l ->> 'product') else 'Mixed' end
+    into v_t, v_prod from jsonb_array_elements(v_lines) l;
+  if v_id is null then
+    insert into fleet.dispatches (ref, date, vehicle_id, driver_id, origin, destination, customer, product_line,
+                                  tonnage, distance_km, revenue, driver_cost, toll_cost, other_cost, status, notes)
+    values (p ->> 'ref', p ->> 'date', (p ->> 'vehicle_id')::integer, (p ->> 'driver_id')::integer,
+            coalesce(p ->> 'origin', ''), coalesce(p ->> 'destination', ''), coalesce(p ->> 'customer', ''), v_prod,
+            round(v_t::numeric, 3), coalesce((p ->> 'distance_km')::double precision, 0),
+            coalesce((p ->> 'revenue')::double precision, 0), coalesce((p ->> 'driver_cost')::double precision, 0),
+            coalesce((p ->> 'toll_cost')::double precision, 0), coalesce((p ->> 'other_cost')::double precision, 0),
+            coalesce(nullif(p ->> 'status', ''), 'Planned'), coalesce(p ->> 'notes', ''))
+    returning id into v_id;
+  else
+    update fleet.dispatches set ref = p ->> 'ref', date = p ->> 'date', vehicle_id = (p ->> 'vehicle_id')::integer,
+           driver_id = (p ->> 'driver_id')::integer, origin = coalesce(p ->> 'origin', ''),
+           destination = coalesce(p ->> 'destination', ''), customer = coalesce(p ->> 'customer', ''),
+           product_line = v_prod, tonnage = round(v_t::numeric, 3),
+           distance_km = coalesce((p ->> 'distance_km')::double precision, 0),
+           revenue = coalesce((p ->> 'revenue')::double precision, 0),
+           driver_cost = coalesce((p ->> 'driver_cost')::double precision, 0),
+           toll_cost = coalesce((p ->> 'toll_cost')::double precision, 0),
+           other_cost = coalesce((p ->> 'other_cost')::double precision, 0),
+           status = coalesce(nullif(p ->> 'status', ''), status), notes = coalesce(p ->> 'notes', '')
+     where id = v_id;
+    if not found then raise exception 'Dispatch % not found', v_id; end if;
+    delete from fleet.dispatch_lines where dispatch_id = v_id;
+  end if;
+  insert into fleet.dispatch_lines (dispatch_id, line_no, product, description, unit, quantity, weight_t, notes)
+  select v_id, x.ord::integer, x.l ->> 'product', coalesce(x.l ->> 'description', ''), coalesce(x.l ->> 'unit', 't'),
+         coalesce((x.l ->> 'quantity')::double precision, 0), coalesce((x.l ->> 'weight_t')::double precision, 0),
+         coalesce(x.l ->> 'notes', '')
+    from jsonb_array_elements(v_lines) with ordinality as x(l, ord);
+  return v_id;
+end $$;
+
+create or replace function fleet.start_trip(p_id integer, p_at text) returns void language plpgsql as $$
+declare d fleet.dispatches;
+begin
+  perform fleet.require_office();
+  update fleet.dispatches set status = 'In transit', started_at = p_at where id = p_id and status = 'Planned'
+  returning * into d;
+  if d.id is null then raise exception 'Only a planned dispatch can be started'; end if;
+  insert into fleet.vehicle_updates (vehicle_id, ts, kind, message, author)
+  values (d.vehicle_id, p_at, 'Status', 'Trip ' || d.ref || ' started: ' || d.origin || ' to ' || d.destination,
+          fleet.actor());
+end $$;
+
+create or replace function fleet.complete_trip(p_id integer, p_at text, p_start double precision,
+    p_end double precision, p_fuel_l double precision, p_fuel_cost double precision, p_delivered boolean,
+    p_notes text) returns void language plpgsql as $$
+declare
+  d fleet.dispatches;
+  km double precision := p_end - p_start;
+  note text := case when p_delivered then 'Delivered in full. ' else 'Delivery exception. ' end || coalesce(p_notes, '');
+  sheet integer;
+begin
+  perform fleet.require_office();
+  if p_end < p_start then raise exception 'End odometer cannot be lower than the start odometer'; end if;
+  select * into d from fleet.dispatches where id = p_id for update;
+  if d.id is null or d.status not in ('Planned', 'In transit') then
+    raise exception 'Only a planned or in-transit dispatch can be completed';
+  end if;
+  update fleet.dispatches set status = 'Completed', completed_at = p_at, completed_by = fleet.actor(),
+         distance_km = case when km > 0 then km else distance_km end,
+         notes = case when coalesce(notes, '') = '' then note else notes || ' | ' || note end
+   where id = p_id;
+  select id into sheet from fleet.trip_sheets where dispatch_id = p_id order by id desc limit 1;
+  if sheet is null then
+    insert into fleet.trip_sheets (dispatch_id, vehicle_id, driver_id, date, start_odometer, end_odometer, fuel_litres,
+                                   fuel_cost, notes, status, source)
+    values (p_id, d.vehicle_id, d.driver_id, left(p_at, 10), p_start, p_end, p_fuel_l, p_fuel_cost, note, 'Closed',
+            'Android');
+  else
+    update fleet.trip_sheets set date = left(p_at, 10), start_odometer = p_start, end_odometer = p_end,
+           fuel_litres = p_fuel_l, fuel_cost = p_fuel_cost, notes = note, status = 'Closed' where id = sheet;
+  end if;
+  update fleet.vehicles set odometer = greatest(odometer, p_end) where id = d.vehicle_id;
+  insert into fleet.vehicle_updates (vehicle_id, ts, kind, message, author)
+  values (d.vehicle_id, p_at, 'Note', 'Trip ' || d.ref || ' completed: ' || round(km::numeric) || ' km, '
+          || case when p_delivered then 'delivered in full' else 'delivery exception' end, fleet.actor());
+end $$;
+
+create or replace function fleet.ensure_checks(p_dispatch integer) returns void language sql as $$
+  insert into fleet.dispatch_checks (dispatch_id, category, item)
+  select p_dispatch, c.category, c.item from (values {checklist_values}) as c(category, item)
+  on conflict (dispatch_id, item) do nothing
+$$;
+
+create or replace function fleet.set_check(p_dispatch integer, p_item text, p_status text, p_note text, p_at text)
+returns void language plpgsql as $$
+begin
+  perform fleet.require_office();
+  if p_status not in ('Pass', 'Fail', 'N/A', 'Not checked') then raise exception 'Unknown check result %', p_status; end if;
+  if p_status = 'Fail' and coalesce(trim(p_note), '') = '' then raise exception 'Describe the defect in the note'; end if;
+  perform fleet.ensure_checks(p_dispatch);
+  update fleet.dispatch_checks
+     set status = p_status, notes = coalesce(p_note, ''),
+         checked_by = case when p_status = 'Not checked' then '' else fleet.actor() end,
+         checked_at = case when p_status = 'Not checked' then null else p_at end
+   where dispatch_id = p_dispatch and item = p_item;
+  if not found then raise exception 'Unknown checklist item %', p_item; end if;
+end $$;
+
+create or replace function fleet.tick_all(p_dispatch integer, p_category text, p_at text) returns void language plpgsql as $$
+begin
+  perform fleet.require_office();
+  perform fleet.ensure_checks(p_dispatch);
+  update fleet.dispatch_checks set status = 'Pass', checked_by = fleet.actor(), checked_at = p_at
+   where dispatch_id = p_dispatch and category = p_category and status <> 'Fail';  -- never hides a defect
+end $$;
+
+create or replace function fleet.add_document(p jsonb) returns integer language plpgsql as $$
+declare v_id integer;
+begin
+  perform fleet.require_office();
+  if coalesce(p ->> 'storage_path', '') = '' then raise exception 'Upload the file first'; end if;
+  insert into fleet.documents (title, doc_type, entity_type, entity_id, filename, mime, size_bytes, expiry_date,
+                               notes, uploaded_by, uploaded_at, source, storage_path)
+  values (coalesce(nullif(p ->> 'title', ''), p ->> 'filename'), coalesce(p ->> 'doc_type', 'Other'),
+          coalesce(p ->> 'entity_type', 'general'), (p ->> 'entity_id')::integer, p ->> 'filename',
+          coalesce(p ->> 'mime', 'application/octet-stream'), coalesce((p ->> 'size_bytes')::integer, 0),
+          nullif(p ->> 'expiry_date', ''), coalesce(p ->> 'notes', ''), fleet.actor(), p ->> 'uploaded_at', 'Android',
+          p ->> 'storage_path')
+  returning id into v_id;
+  return v_id;
+end $$;
+
+create or replace function fleet.add_fuel(p jsonb) returns integer language plpgsql as $$
+declare v_id integer; v_reg text;
+begin
+  perform fleet.require_office();
+  if coalesce(p ->> 'storage_path', '') = '' then
+    raise exception 'A fuel receipt (POP) photo is required for every fuel fill';
+  end if;
+  if coalesce((p ->> 'litres')::double precision, 0) <= 0 then raise exception 'Litres must be greater than zero'; end if;
+  insert into fleet.fuel_logs (vehicle_id, driver_id, date, litres, cost, odometer, station, source)
+  values ((p ->> 'vehicle_id')::integer, (p ->> 'driver_id')::integer, p ->> 'date',
+          (p ->> 'litres')::double precision, coalesce((p ->> 'cost')::double precision, 0),
+          coalesce((p ->> 'odometer')::double precision, 0), coalesce(p ->> 'station', ''), 'Android')
+  returning id into v_id;
+  update fleet.vehicles set odometer = greatest(odometer, coalesce((p ->> 'odometer')::double precision, 0))
+   where id = (p ->> 'vehicle_id')::integer returning reg into v_reg;
+  perform fleet.add_document(p || jsonb_build_object('doc_type', 'Fuel receipt (POP)', 'entity_type', 'fuel',
+                                                     'entity_id', v_id, 'title', 'Fuel receipt ' || v_reg || ' ' || (p ->> 'date')));
+  insert into fleet.vehicle_updates (vehicle_id, ts, kind, message, author)
+  values ((p ->> 'vehicle_id')::integer, p ->> 'uploaded_at', 'Fuel',
+          (p ->> 'litres') || ' L at ' || coalesce(nullif(p ->> 'station', ''), 'unknown station') || ' (Android)',
+          fleet.actor());
+  return v_id;
+end $$;
+
+create or replace function fleet.document_content(p_id integer) returns jsonb language sql stable as $$
+  select jsonb_build_object('filename', filename, 'mime', mime, 'storage_path', storage_path,
+                            'base64', case when content is null then null else encode(content, 'base64') end)
+  from fleet.documents where id = p_id and fleet.is_office()
+$$;
+
+create or replace function fleet.dashboard(p_today text) returns jsonb language sql stable as $$
+  select case when fleet.is_office() then jsonb_build_object(
+    'active_vehicles', (select count(*) from fleet.vehicles where status = 'Active'),
+    'in_workshop', (select count(*) from fleet.vehicles where status = 'In workshop'),
+    'planned', (select count(*) from fleet.dispatches where status = 'Planned'),
+    'in_transit', (select count(*) from fleet.dispatches where status = 'In transit'),
+    'completed_today', (select count(*) from fleet.dispatches where status = 'Completed' and left(completed_at, 10) = p_today),
+    'tonnes_open', (select coalesce(sum(tonnage), 0) from fleet.dispatches where status in ('Planned', 'In transit')),
+    'fuel_without_pop', (select count(*) from fleet.v_fuel where not has_pop),
+    'docs_expiring', (select count(*) from fleet.documents where expiry_date is not null
+                      and expiry_date <= to_char(p_today::date + 30, 'YYYY-MM-DD')),
+    'checks_incomplete', (select count(*) from fleet.v_dispatches where status = 'Planned' and checks_done < {checklist_count})
+  ) end
+$$;
+
+grant execute on function fleet.is_office(), fleet.actor(), fleet.company_name(), fleet.save_dispatch(jsonb),
+  fleet.start_trip(integer, text), fleet.complete_trip(integer, text, double precision, double precision,
+  double precision, double precision, boolean, text), fleet.ensure_checks(integer),
+  fleet.set_check(integer, text, text, text, text), fleet.tick_all(integer, text, text), fleet.add_document(jsonb),
+  fleet.add_fuel(jsonb), fleet.document_content(integer), fleet.dashboard(text) to authenticated;
+revoke execute on all functions in schema fleet from anon;
+
+-- Storage: office accounts may upload and read anything in the private bucket
+do $$
+begin
+  if to_regclass('storage.objects') is not null then
+    insert into storage.buckets (id, name, public, file_size_limit)
+    values ('fleet-uploads', 'fleet-uploads', false, 15728640) on conflict (id) do nothing;
+    drop policy if exists "office uploads" on storage.objects;
+    create policy "office uploads" on storage.objects for insert to authenticated
+      with check (bucket_id = 'fleet-uploads' and fleet.is_office());
+    drop policy if exists "office reads uploads" on storage.objects;
+    create policy "office reads uploads" on storage.objects for select to authenticated
+      using (bucket_id = 'fleet-uploads' and fleet.is_office());
+  end if;
+end $$;
+
+notify pgrst, 'reload schema';

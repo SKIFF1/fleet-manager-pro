@@ -1,0 +1,199 @@
+package com.fleetmanagerpro.office.data
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+const val BUCKET = "fleet-uploads"
+val UNITS = listOf("t", "kg", "L", "m³", "pallets", "cartons", "crates", "bags", "bunches", "units")
+val PRODUCTS = listOf("Bananas", "Beverages", "Dry Goods", "Frozen", "Fresh Produce", "General")
+val DOC_TYPES = listOf(
+    "Driver licence", "ID / passport", "Medical certificate", "Training certificate", "Credentials / permit",
+    "Vehicle licence", "Insurance", "Certificate of fitness", "Fuel receipt (POP)", "Delivery note / POD",
+    "Waybill / invoice", "Pre-dispatch checklist", "Trip sheet", "Receipt", "Incident report", "Other",
+)
+
+fun now(): String = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+fun today(): String = now().take(10)
+
+private fun JSONObject.str(k: String) = if (isNull(k)) "" else optString(k)
+private fun JSONObject.num(k: String) = if (isNull(k)) 0.0 else optDouble(k, 0.0)
+private fun JSONObject.int(k: String) = if (isNull(k)) 0 else optInt(k, 0)
+private inline fun <T> JSONArray.map(f: (JSONObject) -> T): List<T> = (0 until length()).map { f(getJSONObject(it)) }
+
+data class Dashboard(
+    val activeVehicles: Int, val inWorkshop: Int, val planned: Int, val inTransit: Int, val completedToday: Int,
+    val tonnesOpen: Double, val fuelWithoutPop: Int, val docsExpiring: Int, val checksIncomplete: Int,
+)
+
+data class Dispatch(
+    val id: Int, val ref: String, val date: String, val vehicleId: Int, val driverId: Int, val reg: String,
+    val driver: String, val origin: String, val destination: String, val customer: String, val product: String,
+    val tonnage: Double, val distanceKm: Double, val revenue: Double, val driverCost: Double, val tollCost: Double,
+    val otherCost: Double, val status: String, val notes: String, val capacity: Double, val lineCount: Int,
+    val docCount: Int, val checksDone: Int, val checkFails: Int, val completedBy: String, val completedAt: String,
+) {
+    companion object {
+        fun from(o: JSONObject) = Dispatch(
+            o.int("id"), o.str("ref"), o.str("date"), o.int("vehicle_id"), o.int("driver_id"), o.str("reg"),
+            o.str("driver"), o.str("origin"), o.str("destination"), o.str("customer"), o.str("product_line"),
+            o.num("tonnage"), o.num("distance_km"), o.num("revenue"), o.num("driver_cost"), o.num("toll_cost"),
+            o.num("other_cost"), o.str("status"), o.str("notes"), o.num("capacity_t"), o.int("line_count"),
+            o.int("doc_count"), o.int("checks_done"), o.int("check_fails"), o.str("completed_by"), o.str("completed_at"),
+        )
+    }
+}
+
+data class Line(
+    val product: String = PRODUCTS.first(), val description: String = "", val unit: String = "t",
+    val quantity: Double = 0.0, val weightT: Double = 0.0, val notes: String = "",
+) {
+    /** Tonnes follow the quantity for mass units; other units carry an entered weight. */
+    fun normalized(): Line = when (unit) {
+        "t" -> copy(weightT = quantity)
+        "kg" -> copy(weightT = quantity / 1000.0)
+        else -> this
+    }
+
+    fun json(): JSONObject = JSONObject().put("product", product).put("description", description).put("unit", unit)
+        .put("quantity", quantity).put("weight_t", weightT).put("notes", notes)
+}
+
+data class Vehicle(
+    val id: Int, val reg: String, val model: String, val type: String, val capacity: Double, val odometer: Double,
+    val status: String, val depot: String, val lastFix: String, val lastSpeed: Double,
+    val licenceExpiry: String, val insuranceExpiry: String, val cofExpiry: String,
+)
+
+data class Driver(val id: Int, val name: String, val phone: String, val licenceNo: String, val licenceExpiry: String,
+                  val status: String)
+
+data class Check(val item: String, val category: String, val status: String, val notes: String,
+                 val checkedBy: String, val checkedAt: String)
+
+data class FuelFill(val id: Int, val date: String, val reg: String, val driver: String, val litres: Double,
+                    val cost: Double, val odometer: Double, val station: String, val source: String,
+                    val hasPop: Boolean)
+
+data class Doc(val id: Int, val title: String, val type: String, val owner: String, val filename: String,
+               val mime: String, val size: Int, val expiry: String, val uploadedBy: String, val uploadedAt: String,
+               val storagePath: String)
+
+/** Everything the screens need, over the Supabase client. */
+class Repo(val api: Supabase) {
+
+    suspend fun dashboard(): Dashboard {
+        val o = JSONObject(api.rpc("dashboard", JSONObject().put("p_today", today())).ifBlank { "{}" }.let {
+            if (it == "null") "{}" else it
+        })
+        return Dashboard(o.int("active_vehicles"), o.int("in_workshop"), o.int("planned"), o.int("in_transit"),
+            o.int("completed_today"), o.num("tonnes_open"), o.int("fuel_without_pop"), o.int("docs_expiring"),
+            o.int("checks_incomplete"))
+    }
+
+    suspend fun companyName(): String = api.rpc("company_name").trim('"').let { if (it == "null") "" else it }
+
+    suspend fun dispatches(status: String? = null): List<Dispatch> {
+        val f = if (status == null) "" else "&status=eq.${Supabase.enc(status)}"
+        return api.select("v_dispatches", "select=*$f&order=date.desc,id.desc&limit=300").map(Dispatch::from)
+    }
+
+    suspend fun dispatch(id: Int): Dispatch =
+        Dispatch.from(api.select("v_dispatches", "select=*&id=eq.$id").getJSONObject(0))
+
+    suspend fun lines(dispatchId: Int): List<Line> =
+        api.select("dispatch_lines", "select=*&dispatch_id=eq.$dispatchId&order=line_no").map {
+            Line(it.str("product"), it.str("description"), it.str("unit"), it.num("quantity"), it.num("weight_t"),
+                it.str("notes"))
+        }
+
+    suspend fun vehicles(): List<Vehicle> = api.select("v_vehicles", "select=*&order=reg").map {
+        Vehicle(it.int("id"), it.str("reg"), it.str("model"), it.str("vehicle_type"), it.num("capacity_t"),
+            it.num("odometer"), it.str("status"), it.str("home_depot"), it.str("last_fix"), it.num("last_speed"),
+            it.str("licence_expiry"), it.str("insurance_expiry"), it.str("cof_expiry"))
+    }
+
+    suspend fun drivers(): List<Driver> = api.select("drivers", "select=*&order=name").map {
+        Driver(it.int("id"), it.str("name"), it.str("phone"), it.str("licence_no"), it.str("licence_expiry"),
+            it.str("status"))
+    }
+
+    suspend fun saveDispatch(id: Int?, header: JSONObject, lines: List<Line>): Int {
+        val p = JSONObject(header.toString()).put("lines", JSONArray(lines.map { it.normalized().json() }))
+        if (id != null) p.put("id", id)
+        return api.rpc("save_dispatch", JSONObject().put("p", p)).trim().toInt()
+    }
+
+    suspend fun startTrip(id: Int) {
+        api.rpc("start_trip", JSONObject().put("p_id", id).put("p_at", now()))
+    }
+
+    suspend fun completeTrip(id: Int, start: Double, end: Double, fuelL: Double, fuelCost: Double,
+                             delivered: Boolean, notes: String) {
+        api.rpc("complete_trip", JSONObject().put("p_id", id).put("p_at", now()).put("p_start", start)
+            .put("p_end", end).put("p_fuel_l", fuelL).put("p_fuel_cost", fuelCost).put("p_delivered", delivered)
+            .put("p_notes", notes))
+    }
+
+    suspend fun checks(dispatchId: Int): List<Check> {
+        api.rpc("ensure_checks", JSONObject().put("p_dispatch", dispatchId))
+        return api.select("dispatch_checks", "select=*&dispatch_id=eq.$dispatchId&order=id").map {
+            Check(it.str("item"), it.str("category"), it.str("status"), it.str("notes"), it.str("checked_by"),
+                it.str("checked_at"))
+        }.sortedBy { if (it.category == "Vehicle inspection") 0 else 1 }
+    }
+
+    suspend fun setCheck(dispatchId: Int, item: String, status: String, note: String) {
+        api.rpc("set_check", JSONObject().put("p_dispatch", dispatchId).put("p_item", item).put("p_status", status)
+            .put("p_note", note).put("p_at", now()))
+    }
+
+    suspend fun tickAll(dispatchId: Int, category: String) {
+        api.rpc("tick_all", JSONObject().put("p_dispatch", dispatchId).put("p_category", category).put("p_at", now()))
+    }
+
+    suspend fun fuel(): List<FuelFill> = api.select("v_fuel", "select=*&order=date.desc,id.desc&limit=300").map {
+        FuelFill(it.int("id"), it.str("date"), it.str("reg"), it.str("driver"), it.num("litres"), it.num("cost"),
+            it.num("odometer"), it.str("station"), it.str("source"), it.optBoolean("has_pop"))
+    }
+
+    /** Upload a file to Storage under the user's folder; returns its storage path. */
+    private suspend fun store(bytes: ByteArray, filename: String, mime: String): String {
+        val path = "office/${today()}/${UUID.randomUUID()}-${filename.replace(Regex("[^A-Za-z0-9._-]"), "_")}"
+        api.upload(BUCKET, path, bytes, mime)
+        return path
+    }
+
+    suspend fun addFuel(fill: JSONObject, receipt: ByteArray, filename: String, mime: String): Int {
+        val path = store(receipt, filename, mime)
+        val p = JSONObject(fill.toString()).put("storage_path", path).put("filename", filename).put("mime", mime)
+            .put("size_bytes", receipt.size).put("uploaded_at", now())
+        return api.rpc("add_fuel", JSONObject().put("p", p)).trim().toInt()
+    }
+
+    suspend fun addDocument(meta: JSONObject, bytes: ByteArray, filename: String, mime: String): Int {
+        val path = store(bytes, filename, mime)
+        val p = JSONObject(meta.toString()).put("storage_path", path).put("filename", filename).put("mime", mime)
+            .put("size_bytes", bytes.size).put("uploaded_at", now())
+        return api.rpc("add_document", JSONObject().put("p", p)).trim().toInt()
+    }
+
+    suspend fun documents(entity: String? = null, entityId: Int? = null): List<Doc> {
+        val f = if (entity != null && entityId != null) "&entity_type=eq.$entity&entity_id=eq.$entityId" else ""
+        return api.select("v_documents", "select=*$f&order=uploaded_at.desc,id.desc&limit=300").map {
+            Doc(it.int("id"), it.str("title"), it.str("doc_type"), it.str("owner"), it.str("filename"),
+                it.str("mime"), it.int("size_bytes"), it.str("expiry_date"), it.str("uploaded_by"),
+                it.str("uploaded_at"), it.str("storage_path"))
+        }
+    }
+
+    /** File bytes: from Storage (Android uploads) or from the database (Windows uploads). */
+    suspend fun documentBytes(doc: Doc): ByteArray {
+        if (doc.storagePath.isNotBlank()) return api.download(BUCKET, doc.storagePath)
+        val o = JSONObject(api.rpc("document_content", JSONObject().put("p_id", doc.id)))
+        return java.util.Base64.getMimeDecoder().decode(o.getString("base64"))
+    }
+}

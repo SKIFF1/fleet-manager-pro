@@ -1,0 +1,559 @@
+from datetime import datetime
+from html import escape
+from typing import Any, Callable
+
+from PySide6.QtCore import QDate, QDateTime, Qt
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdit, QDateTimeEdit, QDialog,
+                               QDialogButtonBox, QDoubleSpinBox, QFormLayout, QFrame,
+                               QHeaderView, QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea, QTableWidget,
+                               QVBoxLayout, QWidget)
+
+from ..config import CURRENCY, PRODUCT_LINES, UNITS
+from ..database import Database, IntegrityError, Row, haversine_km
+from ..records import _dispatch_ref
+from .responsive import FlowLayout, ResponsiveGrid, fit_to_screen
+from .common import button, export_table_csv, fill_table, label, make_table
+from .documents import DocumentsPanel
+from .pre_dispatch import CHECKLISTS
+from .printing import build_document, print_preview, table_html
+
+STATUSES = ("Planned", "In transit", "Completed", "Cancelled")
+TOTAL_CHECKS = sum(len(items) for _, items in CHECKLISTS)
+LINE_HEADERS = ["Product", "Details", "Unit", "Quantity", "Weight (t)", "Notes"]
+CHECK_TOTAL_SQL = "SELECT COUNT(*) AS n, SUM(CASE WHEN status='Fail' THEN 1 ELSE 0 END) AS fails, " \
+                  "SUM(CASE WHEN status != 'Not checked' THEN 1 ELSE 0 END) AS done FROM dispatch_checks WHERE dispatch_id=?"
+
+
+def _spin(maximum: float = 1e7, decimals: int = 2, suffix: str = "") -> QDoubleSpinBox:
+    s = QDoubleSpinBox()
+    s.setRange(0, maximum)
+    s.setDecimals(decimals)
+    s.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+    if suffix:
+        s.setSuffix(suffix)
+    return s
+
+
+def _field(text: str, w: QWidget) -> QWidget:
+    """Label above input, as one cell for a reflowing grid."""
+    cell = QWidget()
+    v = QVBoxLayout(cell)
+    v.setContentsMargins(0, 0, 0, 0)
+    v.setSpacing(3)
+    v.addWidget(label(text, "factLabel"))
+    v.addWidget(w)
+    return cell
+
+
+def _panel(title: str, *items: Any) -> QFrame:
+    f = QFrame()
+    f.setObjectName("panel")
+    lay = QVBoxLayout(f)
+    lay.setContentsMargins(16, 12, 16, 14)
+    lay.addWidget(label(title, "sectionTitle"))
+    for it in items:
+        lay.addLayout(it) if not isinstance(it, QWidget) else lay.addWidget(it)
+    return f
+
+
+class LinesTable(QTableWidget):
+    """Editable load lines: product, details, unit, quantity, weight (auto for t / kg), notes."""
+
+    def __init__(self, on_change: Callable[[], None]) -> None:
+        super().__init__(0, len(LINE_HEADERS))
+        self.on_change = on_change
+        self.setHorizontalHeaderLabels(LINE_HEADERS)
+        self.verticalHeader().setDefaultSectionSize(44)
+        self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.setMinimumHeight(170)
+        h = self.horizontalHeader()
+        for c, mode in enumerate((QHeaderView.ResizeMode.Interactive, QHeaderView.ResizeMode.Stretch,
+                                  QHeaderView.ResizeMode.Fixed, QHeaderView.ResizeMode.Fixed,
+                                  QHeaderView.ResizeMode.Fixed, QHeaderView.ResizeMode.Stretch)):
+            h.setSectionResizeMode(c, mode)
+        for c, w in ((0, 170), (2, 96), (3, 110), (4, 110)):
+            self.setColumnWidth(c, w)
+
+    def add_line(self, line: Row | None = None) -> None:
+        line = line or {}
+        r = self.rowCount()
+        self.insertRow(r)
+        product = QComboBox()
+        product.setEditable(True)
+        product.addItems(PRODUCT_LINES)
+        product.setCurrentText(line.get("product") or PRODUCT_LINES[0])
+        details, notes = QLineEdit(line.get("description") or ""), QLineEdit(line.get("notes") or "")
+        details.setPlaceholderText("e.g. 120 bunches, grade A")
+        unit = QComboBox()
+        unit.addItems(UNITS)
+        unit.setCurrentText(line.get("unit") or "t")
+        qty, weight = _spin(), _spin(1000, 3)
+        qty.setValue(float(line.get("quantity") or 0))
+        weight.setValue(float(line.get("weight_t") or 0))
+        for c, w in enumerate((product, details, unit, qty, weight, notes)):
+            self.setCellWidget(r, c, w)
+
+        def sync() -> None:  # weight follows quantity for mass units
+            if unit.currentText() == "t":
+                weight.setValue(qty.value())
+            elif unit.currentText() == "kg":
+                weight.setValue(qty.value() / 1000)
+            weight.setReadOnly(unit.currentText() in ("t", "kg"))
+            self.on_change()
+
+        qty.valueChanged.connect(sync)
+        unit.currentTextChanged.connect(sync)
+        weight.valueChanged.connect(self.on_change)
+        product.currentTextChanged.connect(self.on_change)
+        sync()
+
+    def remove_selected(self) -> None:
+        rows = sorted({i.row() for i in self.selectedIndexes()} or {self.currentRow()}, reverse=True)
+        for r in rows:
+            if r >= 0:
+                self.removeRow(r)
+        self.on_change()
+
+    def lines(self) -> list[Row]:
+        out = []
+        for r in range(self.rowCount()):
+            w = [self.cellWidget(r, c) for c in range(len(LINE_HEADERS))]
+            out.append({"line_no": r + 1, "product": w[0].currentText().strip(), "description": w[1].text().strip(),
+                        "unit": w[2].currentText(), "quantity": w[3].value(), "weight_t": w[4].value(),
+                        "notes": w[5].text().strip()})
+        return out
+
+
+class DispatchDialog(QDialog):
+    """Dispatch form: truck, driver, route, any number of load lines, costing and documents."""
+
+    def __init__(self, db: Database, validate: Callable[[Row], bool], dispatch_id: int | None = None,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.db, self.validate, self.dispatch_id = db, validate, dispatch_id
+        d = db.one("SELECT * FROM dispatches WHERE id=?", (dispatch_id,)) if dispatch_id else None
+        self.setWindowTitle(f"Dispatch {d['ref']}" if d else "New dispatch")
+        fit_to_screen(self, 1100, 860)
+
+        self.ref = QLineEdit(d["ref"] if d else _dispatch_ref())
+        self.date = QDateEdit(QDate.fromString(d["date"], "yyyy-MM-dd") if d else QDate.currentDate())
+        self.date.setCalendarPopup(True)
+        self.date.setDisplayFormat("yyyy-MM-dd")
+        self.truck = QComboBox()
+        self.capacity: dict[int, float] = {}
+        for v in db.q("SELECT id, reg, model, capacity_t, status FROM vehicles WHERE status != 'Retired' OR id=? ORDER BY reg",
+                      (d["vehicle_id"] if d else None,)):
+            self.truck.addItem(f"{v['reg']}  ·  {v['model']}  ·  {v['capacity_t']:g} t"
+                               + ("" if v["status"] == "Active" else f"  ({v['status']})"), v["id"])
+            self.capacity[v["id"]] = v["capacity_t"] or 0
+        self.driver = QComboBox()
+        for r in db.q("SELECT id, name, status FROM drivers WHERE status='Active' OR id=? ORDER BY name",
+                      (d["driver_id"] if d else None,)):
+            self.driver.addItem(r["name"], r["id"])
+        self.customer, self.origin, self.dest = (QLineEdit(d[k] if d else "") for k in ("customer", "origin", "destination"))
+        self.customer.setPlaceholderText("Customer / consignee")
+        self.status = QComboBox()
+        self.status.addItems(STATUSES if d and d["status"] == "Completed" else ("Planned", "In transit", "Cancelled"))
+        if d:
+            self.truck.setCurrentIndex(max(self.truck.findData(d["vehicle_id"]), 0))
+            self.driver.setCurrentIndex(max(self.driver.findData(d["driver_id"]), 0))
+            self.status.setCurrentText(d["status"])
+        grid = ResponsiveGrid(min_item_width=260, max_columns=2, spacing=10)
+        for text, w in (("Dispatch ref *", self.ref), ("Date", self.date), ("Truck *", self.truck),
+                        ("Driver *", self.driver), ("Origin", self.origin), ("Destination", self.dest),
+                        ("Customer", self.customer), ("Status", self.status)):
+            grid.add(_field(text, w))
+
+        self.totals = label("", "muted")
+        self.totals.setTextFormat(Qt.TextFormat.RichText)
+        self.lines = LinesTable(self._update_totals)
+        existing =db.q("SELECT * FROM dispatch_lines WHERE dispatch_id=? ORDER BY line_no, id", (dispatch_id,)) if d else []
+        if d and not existing and d["tonnage"]:  # dispatch created before load lines existed
+            existing = [{"product": d["product_line"], "unit": "t", "quantity": d["tonnage"], "weight_t": d["tonnage"]}]
+        for line in existing or [None]:
+            self.lines.add_line(line)
+        line_bar = FlowLayout()
+        line_bar.addWidget(self.totals, 1)
+        line_bar.addWidget(button("Remove line", self.lines.remove_selected, "ghost"))
+        line_bar.addWidget(button("Duplicate line", self._duplicate, "ghost"))
+        line_bar.addWidget(button("+  Add line", lambda: self.lines.add_line(), "primary"))
+        self.truck.currentIndexChanged.connect(self._update_totals)
+
+        self.distance, self.revenue = _spin(1e5, 1, " km"), _spin()
+        self.driver_cost, self.tolls, self.other = _spin(), _spin(), _spin()
+        for w, k in ((self.distance, "distance_km"), (self.revenue, "revenue"), (self.driver_cost, "driver_cost"),
+                     (self.tolls, "toll_cost"), (self.other, "other_cost")):
+            w.setValue(float(d[k] or 0) if d else 0)
+        self.notes = QPlainTextEdit(d["notes"] if d else "")
+        self.notes.setFixedHeight(58)
+        cost = ResponsiveGrid(min_item_width=170, max_columns=5, spacing=10)
+        for text, w in (("Distance", self.distance), (f"Revenue ({CURRENCY})", self.revenue),
+                        ("Driver cost / allowance", self.driver_cost), ("Tolls & border fees", self.tolls),
+                        ("Other costs", self.other)):
+            cost.add(_field(text, w))
+
+        self.docs = DocumentsPanel(db, "dispatch", "Dispatch documents (waybill, invoice, permits...)", "Waybill / invoice")
+        self.docs.set_entity(dispatch_id)
+
+        body = QWidget()
+        bl = QVBoxLayout(body)
+        bl.setSpacing(12)
+        bl.addWidget(_panel("Trip", grid))
+        bl.addWidget(_panel("Load lines", self.lines, line_bar))
+        bl.addWidget(_panel("Costing & notes", cost, label("Notes", "factLabel"), self.notes))
+        bl.addWidget(self.docs)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(body)
+        box = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        box.button(QDialogButtonBox.StandardButton.Save).setProperty("variant", "primary")
+        box.button(QDialogButtonBox.StandardButton.Save).setText("Save dispatch")
+        box.accepted.connect(self._save)
+        box.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 12)
+        lay.addWidget(label(self.windowTitle(), "pageTitle"))
+        lay.addWidget(scroll, 1)
+        lay.addWidget(box)
+        self._update_totals()
+
+    def _duplicate(self) -> None:
+        r = self.lines.currentRow()
+        if r >= 0:
+            self.lines.add_line(self.lines.lines()[r])
+
+    def _update_totals(self) -> None:
+        lines = self.lines.lines()
+        tonnes = sum(x["weight_t"] for x in lines)
+        cap = self.capacity.get(self.truck.currentData(), 0)
+        pct = tonnes / cap * 100 if cap else 0
+        colour = "#f87171" if cap and tonnes > cap else "#fbbf24" if cap and pct < 50 else "#4ade80"
+        self.totals.setText(f"{len(lines)} line(s) · <b style='color:{colour}'>{tonnes:,.3f} t</b>"
+                            + (f" of {cap:g} t capacity ({pct:.0f}%)" if cap else ""))
+
+    def values(self) -> Row:
+        lines = [x for x in self.lines.lines() if x["product"] or x["quantity"] or x["weight_t"]]
+        products = sorted({x["product"] for x in lines if x["product"]})
+        return {"ref": self.ref.text().strip(), "date": self.date.date().toString("yyyy-MM-dd"),
+                "vehicle_id": self.truck.currentData(), "driver_id": self.driver.currentData(),
+                "origin": self.origin.text().strip(), "destination": self.dest.text().strip(),
+                "customer": self.customer.text().strip(),
+                "product_line": products[0] if len(products) == 1 else ("Mixed" if products else ""),
+                "tonnage": round(sum(x["weight_t"] for x in lines), 3), "distance_km": self.distance.value(),
+                "revenue": self.revenue.value(), "driver_cost": self.driver_cost.value(),
+                "toll_cost": self.tolls.value(), "other_cost": self.other.value(),
+                "status": self.status.currentText(), "notes": self.notes.toPlainText().strip(), "_lines": lines}
+
+    def _save(self) -> None:
+        v = self.values()
+        missing = [n for n, ok in (("dispatch ref", v["ref"]), ("truck", v["vehicle_id"]), ("driver", v["driver_id"]),
+                                   ("at least one load line", v["_lines"])) if not ok]
+        if missing:
+            QMessageBox.warning(self, "Dispatch", "Please complete: " + ", ".join(missing))
+            return
+        if any(not x["product"] for x in v["_lines"]):
+            QMessageBox.warning(self, "Dispatch", "Every load line needs a product.")
+            return
+        if not self.validate(v):
+            return
+        lines = v.pop("_lines")
+        try:
+            with self.db.transaction():
+                if self.dispatch_id is None:
+                    self.dispatch_id = self.db.x(
+                        f"INSERT INTO dispatches ({', '.join(v)}) VALUES ({', '.join('?' * len(v))})", tuple(v.values()))
+                else:
+                    self.db.x(f"UPDATE dispatches SET {', '.join(f'{k}=?' for k in v)} WHERE id=?",
+                              (*v.values(), self.dispatch_id))
+                    self.db.exec("DELETE FROM dispatch_lines WHERE dispatch_id=?", (self.dispatch_id,))
+                self.db.many("""INSERT INTO dispatch_lines (dispatch_id, line_no, product, description, unit, quantity,
+                                weight_t, notes) VALUES (?,?,?,?,?,?,?,?)""",
+                             [(self.dispatch_id, x["line_no"], x["product"], x["description"], x["unit"], x["quantity"],
+                               x["weight_t"], x["notes"]) for x in lines])
+        except IntegrityError as exc:
+            QMessageBox.warning(self, "Cannot save", f"The dispatch ref '{v['ref']}' is already used."
+                                if "ref" in str(exc) else str(exc))
+            return
+        self.docs.commit(self.dispatch_id)
+        self.accept()
+
+
+class CompleteTripDialog(QDialog):
+    """Close a dispatch: end odometer, fuel, delivery outcome and proof of delivery."""
+
+    def __init__(self, db: Database, d: Row, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.db, self.d = db, d
+        self.setWindowTitle(f"Complete trip {d['ref']}")
+        fit_to_screen(self, 640, 720)
+        veh = db.one("SELECT odometer, reg FROM vehicles WHERE id=?", (d["vehicle_id"],)) or {"odometer": 0, "reg": ""}
+        sheet = db.one("SELECT * FROM trip_sheets WHERE dispatch_id=? ORDER BY id DESC LIMIT 1", (d["id"],))
+        start = sheet["start_odometer"] if sheet and sheet["start_odometer"] else veh["odometer"]
+        self.when = QDateTimeEdit(QDateTime.currentDateTime())
+        self.when.setCalendarPopup(True)
+        self.when.setDisplayFormat("yyyy-MM-dd HH:mm")
+        self.start, self.end = _spin(1e8, 0, " km"), _spin(1e8, 0, " km")
+        self.start.setValue(start)
+        self.end.setValue(sheet["end_odometer"] if sheet and sheet["end_odometer"] else start + (d["distance_km"] or 0))
+        self.fuel_l, self.fuel_cost = _spin(1e5, 1, " L"), _spin()
+        self.delivered = QCheckBox("Load delivered in full and in good condition")
+        self.delivered.setChecked(True)
+        self.notes = QLineEdit()
+        self.notes.setPlaceholderText("Shortages, damage, delays, receiver comments...")
+        self.km = label("", "muted")
+        for w in (self.start, self.end):
+            w.valueChanged.connect(self._km)
+        form = QFormLayout()
+        form.setVerticalSpacing(9)
+        form.addRow("Completed at", self.when)
+        form.addRow("Start odometer", self.start)
+        form.addRow("End odometer", self.end)
+        form.addRow("", self.km)
+        form.addRow("Fuel used", self.fuel_l)
+        form.addRow(f"Fuel cost ({CURRENCY})", self.fuel_cost)
+        form.addRow("", self.delivered)
+        form.addRow("Delivery notes", self.notes)
+        self.pod = DocumentsPanel(db, "dispatch", "Proof of delivery (signed delivery note, photos)", "Delivery note / POD")
+        self.pod.set_entity(d["id"])
+        box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        ok = box.button(QDialogButtonBox.StandardButton.Ok)
+        ok.setText("Complete trip")
+        ok.setProperty("variant", "primary")
+        box.accepted.connect(self._ok)
+        box.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 16, 20, 14)
+        lay.addWidget(label(f"Complete trip {d['ref']} · {veh['reg']} · {d['origin']} to {d['destination']}",
+                            "sectionTitle"))
+        lay.addLayout(form)
+        lay.addWidget(self.pod)
+        lay.addWidget(box)
+        self._km()
+
+    def _km(self) -> None:
+        km = self.end.value() - self.start.value()
+        self.km.setText(f"Trip distance {km:,.0f} km (planned {self.d['distance_km'] or 0:,.0f} km)"
+                        if km >= 0 else "End odometer is lower than start - check the readings")
+
+    def _ok(self) -> None:
+        start, end = self.start.value(), self.end.value()
+        if end < start:
+            QMessageBox.warning(self, "Complete trip", "End odometer cannot be lower than the start odometer.")
+            return
+        if not self.pod.count("Delivery note / POD") and QMessageBox.question(
+                self, "Complete trip", "No proof of delivery is attached. Complete the trip anyway?"
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        d, when = self.d, self.when.dateTime().toString("yyyy-MM-dd HH:mm:ss")
+        day = when[:10]
+        pts = self.db.q("SELECT lat, lon FROM gps_points WHERE vehicle_id=? AND substr(ts,1,10)=? ORDER BY ts",
+                        (d["vehicle_id"], day))
+        gps_km = sum(haversine_km((a["lat"], a["lon"]), (b["lat"], b["lon"])) for a, b in zip(pts, pts[1:]))
+        km = end - start
+        variance = (gps_km - km) / km * 100 if km and gps_km else 0.0
+        note = ("Delivered in full. " if self.delivered.isChecked() else "Delivery exception. ") + self.notes.text().strip()
+        with self.db.transaction():
+            self.db.exec("""UPDATE dispatches SET status='Completed', completed_at=?, completed_by=?,
+                            distance_km=CASE WHEN ? > 0 THEN ? ELSE distance_km END,
+                            notes=CASE WHEN COALESCE(notes,'')='' THEN ? ELSE notes || ' | ' || ? END WHERE id=?""",
+                         (when, self.db.actor(), km, km, note, note, d["id"]))
+            sheet = self.db.one("SELECT id FROM trip_sheets WHERE dispatch_id=? ORDER BY id DESC LIMIT 1", (d["id"],))
+            vals = (d["vehicle_id"], d["driver_id"], day, start, end, self.fuel_l.value(), self.fuel_cost.value(),
+                    gps_km, variance, note)
+            if sheet:
+                self.db.exec("""UPDATE trip_sheets SET vehicle_id=?, driver_id=?, date=?, start_odometer=?, end_odometer=?,
+                                fuel_litres=?, fuel_cost=?, gps_km=?, variance_pct=?, notes=?, status='Closed' WHERE id=?""",
+                             (*vals, sheet["id"]))
+            else:
+                self.db.exec("""INSERT INTO trip_sheets (dispatch_id, vehicle_id, driver_id, date, start_odometer,
+                                end_odometer, fuel_litres, fuel_cost, gps_km, variance_pct, notes, status)
+                                VALUES (?,?,?,?,?,?,?,?,?,?,?,'Closed')""", (d["id"], *vals))
+            self.db.exec("UPDATE vehicles SET odometer = CASE WHEN ? > odometer THEN ? ELSE odometer END WHERE id=?",
+                         (end, end, d["vehicle_id"]))
+        self.pod.commit(d["id"])
+        self.db.log_update(d["vehicle_id"], "Note", f"Trip {d['ref']} completed: {km:,.0f} km, "
+                                                    f"{'delivered in full' if self.delivered.isChecked() else 'delivery exception'}")
+        self.accept()
+
+
+def dispatch_note(db: Database, did: int) -> Any:
+    """Printable dispatch note / waybill with load lines and signatures."""
+    d = db.one("""SELECT d.*, v.reg, v.model, dr.name AS driver, dr.licence_no FROM dispatches d
+                  JOIN vehicles v ON v.id=d.vehicle_id JOIN drivers dr ON dr.id=d.driver_id WHERE d.id=?""", (did,))
+    lines = db.q("SELECT * FROM dispatch_lines WHERE dispatch_id=? ORDER BY line_no, id", (did,))
+    if not lines and d["tonnage"]:
+        lines = [{"line_no": 1, "product": d["product_line"], "description": "", "unit": "t", "quantity": d["tonnage"],
+                  "weight_t": d["tonnage"], "notes": ""}]
+    info = [("Dispatch ref", d["ref"], "Date", d["date"]), ("Truck", f"{d['reg']} {d['model']}", "Driver",
+             f"{d['driver']} ({d['licence_no']})" if d["licence_no"] else d["driver"]),
+            ("From", d["origin"], "To", d["destination"]), ("Customer", d["customer"] or "", "Status", d["status"])]
+    info_html = "".join(f"<tr><th width='16%'>{a}</th><td width='34%'>{escape(str(b or ''))}</td>"
+                        f"<th width='16%'>{c}</th><td width='34%'>{escape(str(e or ''))}</td></tr>" for a, b, c, e in info)
+    total = sum(x["weight_t"] or 0 for x in lines)
+    rows = [[x["line_no"], x["product"], x["description"], x["unit"], float(x["quantity"] or 0),
+             float(x["weight_t"] or 0), x["notes"]] for x in lines] + [["", "Total", "", "", None, total, ""]]
+    signers = "".join(f"<tr><td width='25%'>{role}</td><td width='30%'>{escape(name)}&nbsp;</td>"
+                      "<td width='30%' height='30'>&nbsp;</td><td width='15%'>&nbsp;</td></tr>"
+                      for role, name in (("Dispatched by", db.actor()), ("Driver", d["driver"]), ("Received by", "")))
+    body = (f"<table class='data' cellspacing='0'>{info_html}</table><h2>Load</h2>"
+            + table_html(["#", "Product", "Details", "Unit", "Quantity", "Weight (t)", "Notes"], rows)
+            + (f"<p><b>Notes:</b> {escape(d['notes'])}</p>" if d["notes"] else "")
+            + "<h2>Signatures</h2><table class='data' cellspacing='0'><thead><tr><th>Role</th><th>Name</th>"
+              f"<th>Signature</th><th>Date</th></tr></thead><tbody>{signers}</tbody></table>"
+              "<p class='muted'>Receiver: note any shortage or damage before signing.</p>")
+    return build_document(db, "Dispatch note", body, f"{d['ref']} · {d['date']}")
+
+
+class DispatchesTab(QWidget):
+    def __init__(self, db: Database, validate: Callable[[Row], bool], on_change: Callable[[], None],
+                 open_checklist: Callable[[int], None]) -> None:
+        super().__init__()
+        self.db, self.validate, self.on_change, self.open_checklist = db, validate, on_change, open_checklist
+        self.search = QLineEdit()
+        self.search.setObjectName("search")
+        self.search.setPlaceholderText("Search ref, truck, driver, route, product...")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._filter)
+        self.status = QComboBox()
+        self.status.addItems(["All statuses", "Open (planned + in transit)", *STATUSES])
+        self.status.currentIndexChanged.connect(self._filter)
+        self.count = label("", "muted")
+        bar = FlowLayout()
+        bar.addWidget(self.search, 1)
+        bar.addWidget(self.status)
+        bar.addWidget(self.count)
+        bar.addWidget(button("Export CSV", lambda: export_table_csv(self, self.table, "dispatches"), "ghost"))
+        bar.addWidget(button("+  New dispatch", self.add, "primary"))
+        actions = FlowLayout()
+        actions.addWidget(label("Double-click to open the dispatch form.", "muted"))
+        actions.addStretch(1)
+        actions.addWidget(button("Delete", self.delete, "danger"))
+        actions.addWidget(button("Print dispatch note", self.print_note, "ghost"))
+        actions.addWidget(button("Checklist", self._checklist, tip="Pre-dispatch checklist for this dispatch"))
+        actions.addWidget(button("Edit", self.edit))
+        self.start_btn = button("▶  Start trip", self.start_trip)
+        self.complete_btn = button("✓  Complete trip", self.complete_trip, "primary")
+        actions.addWidget(self.start_btn)
+        actions.addWidget(self.complete_btn)
+        self.table = make_table()
+        self.table.setMinimumHeight(260)
+        self.table.doubleClicked.connect(lambda *_: self.edit())
+        self.table.itemSelectionChanged.connect(self._buttons)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addLayout(bar)
+        lay.addLayout(actions)
+        lay.addWidget(self.table, 1)
+
+    def refresh(self) -> None:
+        sel = self.selected_id(quiet=True)
+        rows = self.db.q(
+            """SELECT d.id, d.ref, d.date, v.reg, dr.name AS driver, d.origin, d.destination, d.product_line,
+                      d.tonnage, d.distance_km, d.status,
+                      (SELECT COUNT(*) FROM dispatch_lines l WHERE l.dispatch_id=d.id) AS lines,
+                      (SELECT COUNT(*) FROM documents x WHERE x.entity_type='dispatch' AND x.entity_id=d.id) AS docs,
+                      (SELECT SUM(CASE WHEN c.status != 'Not checked' THEN 1 ELSE 0 END) FROM dispatch_checks c
+                        WHERE c.dispatch_id=d.id) AS checked
+               FROM dispatches d JOIN vehicles v ON v.id=d.vehicle_id JOIN drivers dr ON dr.id=d.driver_id
+               ORDER BY d.date DESC, d.id DESC""")
+        self.table.blockSignals(True)
+        fill_table(self.table, ["id", "Ref", "Date", "Truck", "Driver", "Route", "Product", "Lines", "Tonnes", "km",
+                                "Docs", "Checks", "Status"],
+                   [[r["id"], r["ref"], r["date"], r["reg"], r["driver"], f"{r['origin']} > {r['destination']}",
+                     r["product_line"], r["lines"] or 1, r["tonnage"], r["distance_km"], r["docs"],
+                     f"{int(r['checked'] or 0)}/{TOTAL_CHECKS}", r["status"]] for r in rows])
+        self.table.setColumnHidden(0, True)
+        if sel is not None:
+            for r in range(self.table.rowCount()):
+                if self.table.item(r, 0).text() == str(sel):
+                    self.table.selectRow(r)
+        self.table.blockSignals(False)
+        self._filter()
+        self._buttons()
+
+    def _filter(self) -> None:
+        text, st = self.search.text().lower(), self.status.currentText()
+        shown = 0
+        for r in range(self.table.rowCount()):
+            status = self.table.item(r, 12).text()
+            hit = ((not text or any(text in (self.table.item(r, c).text().lower() if self.table.item(r, c) else "")
+                                    for c in range(1, 12)))
+                   and (st == "All statuses" or status == st
+                        or (st.startswith("Open") and status in ("Planned", "In transit"))))
+            self.table.setRowHidden(r, not hit)
+            shown += hit
+        self.count.setText(f"{shown} of {self.table.rowCount()}")
+
+    def selected_id(self, quiet: bool = False) -> int | None:
+        sel = self.table.selectionModel().selectedRows()
+        if not sel:
+            if not quiet:
+                QMessageBox.information(self, "Dispatches", "Select a dispatch first.")
+            return None
+        return int(self.table.item(sel[0].row(), 0).text())
+
+    def _current(self) -> Row | None:
+        did = self.selected_id()
+        return self.db.one("SELECT * FROM dispatches WHERE id=?", (did,)) if did else None
+
+    def _buttons(self) -> None:
+        did = self.selected_id(quiet=True)
+        st = self.db.one("SELECT status FROM dispatches WHERE id=?", (did,))["status"] if did else ""
+        self.start_btn.setEnabled(st == "Planned")
+        self.complete_btn.setEnabled(st in ("Planned", "In transit"))
+
+    def add(self) -> None:
+        if DispatchDialog(self.db, self.validate, None, self).exec() == QDialog.DialogCode.Accepted:
+            self.on_change()
+
+    def edit(self) -> None:
+        did = self.selected_id()
+        if did and DispatchDialog(self.db, self.validate, did, self).exec() == QDialog.DialogCode.Accepted:
+            self.on_change()
+
+    def delete(self) -> None:
+        d = self._current()
+        if not d or QMessageBox.question(self, "Delete dispatch", f"Delete {d['ref']} with its load lines, checks and "
+                                         "documents?") != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            with self.db.transaction():
+                self.db.exec("DELETE FROM documents WHERE entity_type='dispatch' AND entity_id=?", (d["id"],))
+                for t in ("dispatch_lines", "dispatch_checks", "dispatch_handover"):
+                    self.db.exec(f"DELETE FROM {t} WHERE dispatch_id=?", (d["id"],))
+                self.db.exec("DELETE FROM dispatches WHERE id=?", (d["id"],))
+        except IntegrityError:
+            QMessageBox.warning(self, "Cannot delete", f"{d['ref']} has a trip sheet. Cancel it instead.")
+            return
+        self.on_change()
+
+    def _checklist(self) -> None:
+        did = self.selected_id()
+        if did:
+            self.open_checklist(did)
+
+    def print_note(self) -> None:
+        did = self.selected_id()
+        if did:
+            print_preview(self, dispatch_note(self.db, did))
+
+    def start_trip(self) -> None:
+        d = self._current()
+        if not d or d["status"] != "Planned":
+            return
+        c = self.db.one(CHECK_TOTAL_SQL, (d["id"],)) or {}
+        done, fails = int(c.get("done") or 0), int(c.get("fails") or 0)
+        if (fails or done < TOTAL_CHECKS) and QMessageBox.question(
+                self, "Start trip", f"Pre-dispatch checklist: {done}/{TOTAL_CHECKS} checked, {fails} defect(s).\n\n"
+                "Start the trip anyway?") != QMessageBox.StandardButton.Yes:
+            return
+        self.db.x("UPDATE dispatches SET status='In transit', started_at=? WHERE id=?",
+                  (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), d["id"]))
+        self.db.log_update(d["vehicle_id"], "Status", f"Trip {d['ref']} started: {d['origin']} to {d['destination']}")
+        self.on_change()
+
+    def complete_trip(self) -> None:
+        d = self._current()
+        if d and d["status"] in ("Planned", "In transit"):
+            if CompleteTripDialog(self.db, d, self).exec() == QDialog.DialogCode.Accepted:
+                self.on_change()

@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Desktop build output
+/build/
+/dist/
+*.log
+
+# Local data: databases and connection secrets never go in git
+*.db
+*.db-journal
+.fleet_manager/
+
+# Scratch file from before the modular rewrite
+fleet_manager/Untitled-1.py
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/*.iml
+android/captures/
+# Release signing key and its passwords
+android/keystore.properties
+*.jks
+*.keystore
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
