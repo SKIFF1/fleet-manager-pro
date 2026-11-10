@@ -1,10 +1,49 @@
 # Fleet Manager Pro
 
-Desktop fleet operations system (PySide6) for dispatch, vehicles, drivers, compliance, documents and
-costing. It runs on a **local database file** or a shared **PostgreSQL / Supabase server**, and imports
-trips, fuel receipts and documents sent from the **driver Android app**.
+Fleet operations for dispatch, vehicles, drivers, compliance, documents and costing:
 
-## Run
+- **Windows app** (PySide6): the full system, on a **local database file** or a shared
+  **PostgreSQL / Supabase server**.
+- **Android office app** (Kotlin, Jetpack Compose): dispatches with load lines, Start / Complete trip,
+  tick-box checklists, fuel with receipt photos, documents and the fleet lists, on the same Supabase data.
+- **Driver app import**: trips, fuel receipts and documents sent by drivers through Supabase.
+
+## Download
+
+Get the latest files from **Releases**:
+
+- `FleetManagerPro-<version>-Setup.exe`: Windows installer. It installs for the current user, so no
+  administrator rights are needed.
+- `FleetManagerOffice-<version>.apk`: Android office app. To install it, allow "Install unknown apps"
+  for your browser or file manager.
+
+## Android office app: setup
+
+The Android app works on the shared Supabase database, so the Windows app must use it too:
+
+1. In the Windows app, open **Settings › Database** and connect to the Supabase PostgreSQL database.
+   Keep schema `fleet`.
+2. Open **Settings › Mobile app** and press **Enable Android access**. This installs row-level security
+   and the server functions.
+3. In Supabase, add `fleet` to **Project Settings › Data API › Exposed schemas**.
+4. On the phone, open **Server settings** and enter the project URL and the anon key. Then tap
+   **Request an account**.
+5. Back in the Windows app, open **Settings › Mobile app › Android accounts**, select the account and
+   press **Grant office access**.
+
+## Build
+
+```powershell
+python packaging/build_windows.py      # dist/FleetManagerPro-<version>-Setup.exe (self-tests the exe first)
+cd android; .\gradlew.bat assembleRelease   # android/app/build/outputs/apk/release/app-release.apk
+```
+
+Windows builds need PyInstaller and Inno Setup 6. Android builds need JDK 17 and the Android SDK (API 36).
+
+The Android release build is signed with the key described in `android/keystore.properties`. That file is
+not in git: keep the key and its password backed up, because updates must be signed with the same key.
+
+## Run from source
 
 ```powershell
 python -m venv .venv

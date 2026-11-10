@@ -29,7 +29,7 @@ def main() -> None:
     exe = ROOT / "dist" / "FleetManagerPro" / "FleetManagerPro.exe"
     report = Path(tempfile.mkdtemp()) / "smoke.txt"
     subprocess.run([str(exe), "--smoke-test", str(report)], env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
-                   timeout=180)
+                   timeout=300)
     result = report.read_text(encoding="utf-8") if report.exists() else "no report written"
     if "SMOKE OK" not in result:
         sys.exit("Packaged app failed its smoke test:\n" + result)

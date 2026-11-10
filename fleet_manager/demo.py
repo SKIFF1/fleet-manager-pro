@@ -10,6 +10,11 @@ from .ui.gps import simulate_track
 def seed_demo(db: Database) -> None:
     if db.one("SELECT 1 AS x FROM vehicles"):
         return
+    with db.transaction():  # one commit instead of thousands: seconds instead of half a minute
+        _seed(db)
+
+
+def _seed(db: Database) -> None:
     rnd = random.Random(7)
     today = date.today()
     specs = [("ABC 1234", "Isuzu FTR 800", 8.0, 60000, 5.2), ("ADH 5678", "Hino 500", 10.0, 150000, 4.4),
