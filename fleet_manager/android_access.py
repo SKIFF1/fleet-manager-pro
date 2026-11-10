@@ -41,6 +41,41 @@ def install(db: Database) -> None:
         db.con.execute(sql)  # one script, no parameters: sent as a single multi-statement batch
 
 
+def project_ref(url: str) -> str:
+    """'https://abcd.supabase.co' -> 'abcd'."""
+    host = url.strip().removeprefix("https://").removeprefix("http://").split("/")[0]
+    return host.split(".")[0] if host.endswith(".supabase.co") else ""
+
+
+def same_project(db: Database, url: str) -> bool:
+    """Is this app's database the Supabase project the phones use? (pooler user 'postgres.<ref>' or host db.<ref>...)"""
+    ref = project_ref(url)
+    if db.kind != "postgres" or not ref:
+        return False
+    info = db.con.info
+    return ref in f"{info.user} {info.host}"
+
+
+def schema_exposed(url: str, anon_key: str, timeout: float = 8) -> tuple[bool, str]:
+    """Network check (run off the UI thread): can the Data API see schema 'fleet'?"""
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(url.rstrip("/") + "/rest/v1/v_dispatches?select=id&limit=1",
+                                 headers={"apikey": anon_key, "Accept-Profile": "fleet"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout):
+            return True, "exposed"
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "replace")
+        if "PGRST106" in body or "schema must be one of" in body.lower():
+            return False, "not exposed yet"
+        if exc.code in (401, 403):  # reachable; anonymous callers are refused as intended
+            return True, "exposed"
+        return False, f"server answered HTTP {exc.code}"
+    except (urllib.error.URLError, TimeoutError) as exc:
+        return False, f"cannot reach the server ({getattr(exc, 'reason', exc)})"
+
+
 def accounts(db: Database) -> list[Row]:
     return db.q("""SELECT id::text AS id, email, COALESCE(raw_app_meta_data->>'role', '') AS role,
                           COALESCE(raw_user_meta_data->>'full_name', '') AS full_name,

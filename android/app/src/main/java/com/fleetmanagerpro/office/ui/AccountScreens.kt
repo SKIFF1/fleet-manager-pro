@@ -33,6 +33,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fleetmanagerpro.office.data.ApiException
+import com.fleetmanagerpro.office.data.Pairing
+import com.fleetmanagerpro.office.data.ServerInfo
 import kotlinx.coroutines.launch
 
 /** Centered column that never gets wider than a comfortable form on tablets, and scrolls on small phones. */
@@ -52,18 +54,87 @@ private fun Brand(sub: String) {
     Text(sub, color = Palette.muted)
 }
 
+private fun host(url: String) = url.removePrefix("https://").removePrefix("http://")
+
+/**
+ * Connect the app to the company's database: scan the QR code shown by the Windows app, paste its text code,
+ * or type the server details. The server is tested before switching, and switching always signs out.
+ */
 @Composable
-fun ServerFields(model: AppModel) {
+fun ConnectPanel(model: AppModel, onConnected: () -> Unit) {
+    var code by remember { mutableStateOf("") }
+    var manual by remember { mutableStateOf(false) }
     var url by remember { mutableStateOf(model.api.url) }
     var key by remember { mutableStateOf(model.api.anonKey) }
-    Panel(title = "Server") {
-        Text("Supabase project URL and anon (publishable) key, as entered in the Windows app under " +
-            "Settings > Mobile app.", color = Palette.muted, fontSize = 13.sp)
-        OutlinedTextField(url, { url = it; model.api.url = it }, label = { Text("Project URL") }, singleLine = true,
-            placeholder = { Text("https://xxxx.supabase.co") }, modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-        OutlinedTextField(key, { key = it; model.api.anonKey = it }, label = { Text("Anon key") }, singleLine = true,
-            modifier = Modifier.fillMaxWidth(), visualTransformation = PasswordVisualTransformation())
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun connect(info: ServerInfo) {
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                val ok = model.api.test(info)
+                model.api.connect(info)
+                model.connected(info)
+                model.message(ok)
+                onConnected()
+            } catch (e: ApiException) {
+                error = e.message
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    val scan = rememberQrScanner { text ->
+        if (text == null) error = "No QR code found in the photo. Fill the screen with the code and try again."
+        else try {
+            connect(Pairing.parse(text))
+        } catch (e: ApiException) {
+            error = e.message
+        }
+    }
+
+    Panel(title = "Connect to your company") {
+        Text("On the office computer open Fleet Manager > Settings > Mobile app > Connect a phone.",
+            color = Palette.muted, fontSize = 13.sp)
+        Button(onClick = scan, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Scan QR code") }
+        OutlinedTextField(code, { code = it; error = null }, label = { Text("Or paste the connection code") },
+            placeholder = { Text("FMP1:...") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedButton(
+            enabled = !busy && code.isNotBlank(), modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                try {
+                    connect(Pairing.parse(code))
+                } catch (e: ApiException) {
+                    error = e.message
+                }
+            },
+        ) { Text(if (busy) "Testing the connection..." else "Connect with code") }
+        TextButton(onClick = { manual = !manual }) { Text(if (manual) "Hide server details" else "Enter server details instead") }
+        if (manual) {
+            OutlinedTextField(url, { url = it }, label = { Text("Supabase project URL") }, singleLine = true,
+                placeholder = { Text("https://xxxx.supabase.co") }, modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+            OutlinedTextField(key, { key = it }, label = { Text("Anon (public) key") }, singleLine = true,
+                modifier = Modifier.fillMaxWidth(), visualTransformation = PasswordVisualTransformation())
+            OutlinedButton(enabled = !busy && url.isNotBlank() && key.isNotBlank(), modifier = Modifier.fillMaxWidth(),
+                onClick = { connect(ServerInfo(url.trim(), key.trim(), "")) }) { Text("Test and connect") }
+        }
+        ErrorText(error)
+    }
+}
+
+@Composable
+private fun ServerLine(model: AppModel, onChange: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(model.api.company.ifBlank { "Server" }, fontWeight = FontWeight.SemiBold)
+            Text(host(model.api.url), color = Palette.muted, fontSize = 12.sp)
+        }
+        TextButton(onClick = onChange) { Text("Change") }
     }
 }
 
@@ -73,13 +144,18 @@ fun LoginScreen(model: AppModel) {
     var password by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
-    var showServer by remember { mutableStateOf(!model.api.configured) }
+    var changingServer by remember { mutableStateOf(!model.api.configured) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     FormPage {
-        Brand("Office app · sign in with your Supabase account")
-        if (showServer) ServerFields(model)
+        Brand("Office app")
+        if (changingServer || !model.api.configured) {
+            ConnectPanel(model) { changingServer = false }
+            if (model.api.configured) TextButton(onClick = { changingServer = false }) { Text("Keep the current server") }
+            return@FormPage
+        }
+        Panel { ServerLine(model) { changingServer = true } }
         Panel(title = if (creating) "Request an account" else "Sign in") {
             if (creating) OutlinedTextField(name, { name = it }, label = { Text("Full name") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth())
@@ -110,14 +186,11 @@ fun LoginScreen(model: AppModel) {
                     }
                 },
             ) { Text(if (busy) "Please wait..." else if (creating) "Create account" else "Sign in") }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = { creating = !creating; error = null }) {
-                    Text(if (creating) "I have an account" else "Request an account")
-                }
-                TextButton(onClick = { showServer = !showServer }) { Text("Server settings") }
+            TextButton(onClick = { creating = !creating; error = null }) {
+                Text(if (creating) "I have an account" else "Request an account")
             }
         }
-        Text("New accounts need office access granted by an administrator in the Windows app.",
+        Text("New accounts need office access, granted by an administrator in the Windows app.",
             color = Palette.muted, fontSize = 12.sp)
     }
 }
@@ -141,6 +214,7 @@ fun WaitingForAccess(model: AppModel) {
 @Composable
 fun SettingsScreen(model: AppModel) {
     val s = model.session
+    var changingServer by remember { mutableStateOf(false) }
     FormPage {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Settings", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -152,11 +226,19 @@ fun SettingsScreen(model: AppModel) {
             KeyValue("Access", s?.role?.replaceFirstChar { it.uppercase() } ?: "")
             OutlinedButton(onClick = model::signOut, modifier = Modifier.fillMaxWidth()) { Text("Sign out") }
         }
+        Panel(title = "Server") {
+            ServerLine(model) { changingServer = true }
+            Text("Last synced ${model.lastSync.ifBlank { "-" }} · lists refresh every minute; pull down to refresh now.",
+                color = Palette.muted, fontSize = 12.sp)
+        }
+        if (changingServer) {
+            Text("Connecting to another server signs you out.", color = Palette.warn, fontSize = 13.sp)
+            ConnectPanel(model) { changingServer = false }
+        }
         Panel(title = "Text size") {
             Text("Applies on top of the phone's own font size.", color = Palette.muted, fontSize = 13.sp)
             Slider(value = model.textScale, onValueChange = model::updateTextScale, valueRange = 0.85f..1.4f, steps = 10)
             Text("Sample text at ${(model.textScale * 100).toInt()}%")
         }
-        ServerFields(model)
     }
 }

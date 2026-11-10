@@ -34,13 +34,48 @@ class Supabase(private val context: Context) {
     private val prefs = context.getSharedPreferences("fleet_manager", Context.MODE_PRIVATE)
     private val refreshLock = Mutex()
 
-    var url: String
-        get() = prefs.getString("url", "") ?: ""
-        set(v) = prefs.edit().putString("url", v.trim().trimEnd('/')).apply()
-    var anonKey: String
-        get() = prefs.getString("anon_key", "") ?: ""
-        set(v) = prefs.edit().putString("anon_key", v.trim()).apply()
+    val url: String get() = prefs.getString("url", "") ?: ""
+    val anonKey: String get() = prefs.getString("anon_key", "") ?: ""
+    val company: String get() = prefs.getString("company", "") ?: ""
     val configured get() = url.isNotBlank() && anonKey.isNotBlank()
+
+    /**
+     * Point the app at another server. Signing out is part of it: a session belongs to one server,
+     * so keeping it would leave the app talking to the old database.
+     */
+    fun connect(server: ServerInfo) {
+        val changed = server.url != url || server.anonKey != anonKey
+        prefs.edit().putString("url", server.url.trim().trimEnd('/')).putString("anon_key", server.anonKey.trim())
+            .putString("company", server.company).apply()
+        if (changed) store(null)
+    }
+
+    /** Check a server before switching to it: reachable, a Supabase project, and the key accepted. */
+    suspend fun test(server: ServerInfo): String = withContext(Dispatchers.IO) {
+        val u = server.url.trim().trimEnd('/')
+        if (!u.startsWith("https://") && !u.startsWith("http://"))
+            throw ApiException("The address must start with https://")
+        val conn = try {
+            URL("$u/auth/v1/settings").openConnection() as HttpURLConnection
+        } catch (e: Exception) {
+            throw ApiException("Invalid server address.")
+        }
+        try {
+            conn.connectTimeout = 10000
+            conn.readTimeout = 15000
+            conn.setRequestProperty("apikey", server.anonKey.trim())
+            when (val code = conn.responseCode) {
+                in 200..299 -> "Connected to ${server.company.ifBlank { u.removePrefix("https://") }}"
+                401, 403 -> throw ApiException("The server rejected the key. Copy the anon key again from the Windows app.")
+                404 -> throw ApiException("No Supabase project at this address. Check the project URL.")
+                else -> throw ApiException("The server answered with an error (HTTP $code).")
+            }
+        } catch (e: IOException) {
+            throw ApiException("Cannot reach $u. Check the address and the internet connection.")
+        } finally {
+            conn.disconnect()
+        }
+    }
 
     var session: Session? = loadSession()
         private set

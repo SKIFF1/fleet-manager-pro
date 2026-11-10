@@ -1,11 +1,11 @@
 import sys
 from typing import Any
 
-from PySide6.QtCore import QProcess, Qt
+from PySide6.QtCore import QObject, QProcess, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
                                QHBoxLayout, QLineEdit, QMessageBox, QRadioButton, QSpinBox, QVBoxLayout, QWidget)
 
-from .. import connection
+from .. import connection, mirror
 from ..database import Database, copy_database
 from .common import button, label
 
@@ -41,12 +41,19 @@ class ConnectionDialog(QDialog):
         self.server_box.setObjectName("panel")
         sf = QFormLayout(self.server_box)
         sf.setContentsMargins(14, 10, 14, 10)
+        self.uri = QLineEdit()
+        self.uri.setPlaceholderText("postgresql://postgres.xxxx:PASSWORD@aws-0-....pooler.supabase.com:5432/postgres")
+        self.uri.setToolTip("Supabase: press 'Connect' at the top of your project, choose 'Session pooler', "
+                            "copy the URI and put your database password in it.")
+        self.uri.textChanged.connect(self._from_uri)
+        sf.addRow("Paste connection string", self.uri)
         for text, w in (("Host", self.host), ("Port", self.port), ("Database", self.dbname), ("User", self.user),
                         ("Password", self.password), ("SSL", self.ssl), ("Schema", self.schema)):
             sf.addRow(text, w)
-        hint = label("Supabase: Project Settings > Database > Connection parameters (use the Session pooler host "
-                     "and user if your network has no IPv6). Keep schema 'fleet' so the tables are not exposed "
-                     "through the Supabase web API.", "muted")
+        hint = label("Supabase: press <b>Connect</b> at the top of your project, choose <b>Session pooler</b>, copy "
+                     "the URI and paste it above with your database password filled in. Keep schema 'fleet'.",
+                     "muted")
+        hint.setTextFormat(Qt.TextFormat.RichText)
         hint.setWordWrap(True)
         sf.addRow(hint)
         self.local_box = QFrame()
@@ -88,6 +95,24 @@ class ConnectionDialog(QDialog):
                                               options=QFileDialog.Option.DontConfirmOverwrite)
         if path:
             self.path.setText(path)
+
+    def _from_uri(self, text: str) -> None:
+        if not text.strip():
+            return
+        try:
+            parts = connection.parse_uri(text)
+        except ValueError as exc:
+            self.state.setText(f"<span style='color:#f87171'>{exc}</span>")
+            return
+        self.server.setChecked(True)
+        self.host.setText(parts["host"])
+        self.port.setValue(parts["port"])
+        self.dbname.setText(parts["dbname"])
+        self.user.setText(parts["user"])
+        if parts["password"]:
+            self.password.setText(parts["password"])
+        self.state.setText("Details filled in from the connection string." + (
+            "" if parts["password"] else " Now type your database password (the string had a placeholder)."))
 
     def config(self) -> dict[str, Any]:
         return {"backend": "postgres" if self.server.isChecked() else "sqlite", "sqlite_path": self.path.text().strip(),
@@ -153,6 +178,55 @@ class ConnectionDialog(QDialog):
         self.accept()
 
 
+class MirrorService(QObject):
+    """Keeps the local copy in step with the cloud database: every 5 minutes, and shortly after any change."""
+
+    synced = Signal(str)
+
+    def __init__(self, db: Database, runner: Any, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.db, self.runner = db, runner
+        self.busy = False
+        last = mirror.info().get("last_sync", "")
+        self.status = f"Local copy: last synced {last}" if last else "Local copy: not made yet"
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.sync_now)
+        self.soon = QTimer(self)
+        self.soon.setSingleShot(True)
+        self.soon.timeout.connect(self.sync_now)
+        if self.active():
+            self.timer.start(5 * 60 * 1000)
+            QTimer.singleShot(4000, self.sync_now)
+
+    def active(self) -> bool:
+        return self.db.kind == "postgres" and not self.db.readonly
+
+    def request(self) -> None:
+        """Something changed in the cloud database: copy it locally within half a minute."""
+        if self.active() and not self.soon.isActive():
+            self.soon.start(30 * 1000)
+
+    def sync_now(self, on_done: Any = None) -> None:
+        if not self.active() or self.busy:
+            return
+        self.busy = True
+        dsn, schema = self.db.dsn, self.db.schema
+
+        def done(stats: Any, error: Exception | None) -> None:
+            self.busy = False
+            if error:
+                self.status = f"Local copy: sync failed ({str(error).splitlines()[0][:80]})"
+            else:
+                changes = stats["copied"] + stats["deleted"]
+                self.status = f"Local copy: synced {stats['at'][11:16]}" + (
+                    f" ({stats['copied']} updated, {stats['deleted']} removed)" if changes else "")
+            self.synced.emit(self.status)
+            if on_done:
+                on_done(stats, error)
+
+        self.runner.run(lambda: mirror.sync_from_config(dsn, schema), done)
+
+
 def restart_app() -> None:
     QProcess.startDetached(sys.executable, sys.argv if sys.argv[0].endswith(".py") else ["-m", "fleet_manager"])
     QApplication.quit()
@@ -161,9 +235,9 @@ def restart_app() -> None:
 class DatabaseTab(QWidget):
     """Settings > Database: where the data lives, and switching to a shared server."""
 
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, mirror_service: "MirrorService | None" = None) -> None:
         super().__init__()
-        self.db = db
+        self.db, self.mirror = db, mirror_service
         panel = QFrame()
         panel.setObjectName("panel")
         panel.setMaximumWidth(820)
@@ -183,13 +257,48 @@ class DatabaseTab(QWidget):
         row.addStretch(1)
         row.addWidget(button("Change database connection...", self.change, "primary"))
         pl.addLayout(row)
+        copy = QFrame()
+        copy.setObjectName("panel")
+        copy.setMaximumWidth(820)
+        cl = QVBoxLayout(copy)
+        cl.setContentsMargins(18, 14, 18, 16)
+        cl.addWidget(label("Local copy (controlled by the cloud)", "sectionTitle"))
+        about = label("While this app works on a cloud database it keeps an exact copy on this computer: new and "
+                      "changed records are copied in, and anything deleted in the cloud is deleted here too. If the "
+                      "cloud cannot be reached at start-up you can open this copy read-only.", "muted")
+        about.setWordWrap(True)
+        cl.addWidget(about)
+        self.copy_state = label("", "factValue")
+        self.copy_state.setWordWrap(True)
+        cl.addWidget(self.copy_state)
+        crow = QHBoxLayout()
+        crow.addStretch(1)
+        self.sync_btn = button("Sync now", self.sync_copy, "primary")
+        crow.addWidget(self.sync_btn)
+        cl.addLayout(crow)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(panel)
+        lay.addWidget(copy)
         lay.addStretch(1)
 
     def refresh(self) -> None:
         self.info.setText(f"In use: {self.db.label()}\nSaved setting: {connection.describe()}")
+        if self.db.readonly:
+            text = "You are working OFFLINE on this computer's copy (read-only). " + (
+                f"Last synced {mirror.info(self.db.path).get('last_sync', '?')}. Restart when the connection is back.")
+        elif self.db.kind != "postgres":
+            text = "Not used: this app is on a local database file."
+        else:
+            text = f"{self.mirror.status if self.mirror else ''}\nFile: {mirror.default_path()}"
+        self.copy_state.setText(text)
+        self.sync_btn.setEnabled(bool(self.mirror and self.mirror.active()))
+
+    def sync_copy(self) -> None:
+        if not self.mirror:
+            return
+        self.copy_state.setText("Syncing the local copy...")
+        self.mirror.sync_now(lambda stats, error: self.refresh())
 
     def change(self) -> None:
         if ConnectionDialog(self, self.db).exec() == QDialog.DialogCode.Accepted:

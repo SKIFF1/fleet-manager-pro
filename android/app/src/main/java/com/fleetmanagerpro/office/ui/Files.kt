@@ -86,6 +86,55 @@ private fun readFile(context: Context, uri: Uri): PickedFile? {
     return PickedFile(bytes, name, cr.getType(uri) ?: "application/octet-stream")
 }
 
+/** Photograph a QR code and decode it (no live camera preview or Play Services needed). */
+@Composable
+fun rememberQrScanner(onText: (String?) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    var pending by remember { mutableStateOf<Uri?>(null) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = pending
+        if (ok && uri != null) onText(decodeQr(context, uri))
+    }
+    return remember {
+        {
+            val dir = File(context.cacheDir, "captures").apply { mkdirs() }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", File(dir, "qr.jpg"))
+            pending = uri
+            try {
+                camera.launch(uri)
+            } catch (e: ActivityNotFoundException) {
+                Toast.makeText(context, "No camera app found. Paste the code instead.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+}
+
+private fun decodeQr(context: Context, uri: Uri): String? {
+    val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1400) sample *= 2
+    val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        ?: return null
+    val px = IntArray(bmp.width * bmp.height)
+    bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+    val source = com.google.zxing.RGBLuminanceSource(bmp.width, bmp.height, px)
+    val hints = mapOf(
+        com.google.zxing.DecodeHintType.TRY_HARDER to true,
+        com.google.zxing.DecodeHintType.POSSIBLE_FORMATS to listOf(com.google.zxing.BarcodeFormat.QR_CODE),
+    )
+    for (binarizer in listOf(com.google.zxing.common.HybridBinarizer(source),
+                             com.google.zxing.common.GlobalHistogramBinarizer(source))) {
+        try {
+            return com.google.zxing.qrcode.QRCodeReader().decode(com.google.zxing.BinaryBitmap(binarizer), hints).text
+        } catch (e: Exception) {
+            // try the next binarizer
+        }
+    }
+    return null
+}
+
 /** Open a downloaded document with the phone's viewer (PDF, photos, Office...). */
 fun openBytes(context: Context, bytes: ByteArray, filename: String, mime: String) {
     val dir = File(context.cacheDir, "opened").apply { mkdirs() }

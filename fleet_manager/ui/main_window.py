@@ -17,7 +17,7 @@ from .common import CrudTab, Fld, RecordDialog, button, label
 from .dashboard import DashboardTab
 from .gps import GpsTab
 from .admin import CompanyTab, UsersTab
-from .connection import DatabaseTab
+from .connection import DatabaseTab, MirrorService
 from .dispatch import DispatchesTab
 from .documents import DocumentsTab
 from .mobile import MobileService, MobileTab
@@ -53,6 +53,8 @@ class MainWindow(QMainWindow):
         self.tracking = TrackingService(self.db, self)
         self.tracking.synced.connect(self._on_synced)
         self.mobile = MobileService(self.db, self.tracking, self)
+        self.mirror = MirrorService(self.db, self.tracking, self)
+        self.mirror.synced.connect(lambda status: self.status_tracking.setText(self._status_text()))
         self.mobile.imported.connect(lambda n: self._on_synced())
         self.dashboard = DashboardTab(self.db, self.an)
         self.vehicles = VehiclesTab(self.db, self.an, cb, self.tracking, lambda: self.show_page(self.integrations))
@@ -90,7 +92,7 @@ class MainWindow(QMainWindow):
         self.users = UsersTab(self.db)
         self.documents = DocumentsTab(self.db, cb)
         self.mobile_tab = MobileTab(self.db, self.mobile, cb)
-        self.database = DatabaseTab(self.db)
+        self.database = DatabaseTab(self.db, self.mirror)
         self.admin_pages = (self.company, self.users, self.integrations, self.mobile_tab, self.database)
 
         # (section, nav label, page title, subtitle, widget)
@@ -198,6 +200,15 @@ class MainWindow(QMainWindow):
         hl.addWidget(self.updated)
         hl.addWidget(button("⟳  Refresh", self.refresh_all, tip="Reload data (F5)"))
         hl.addSpacing(8)
+        if self.db.readonly:
+            from .. import mirror
+            last = mirror.info(self.db.path).get("last_sync", "unknown")
+            offline = label(f"OFFLINE · read-only local copy · synced {last}", "muted")
+            offline.setStyleSheet("color: #04201d; background: #fbbf24; border-radius: 6px; padding: 4px 10px; "
+                                  "font-weight: 700;")
+            offline.setToolTip("The cloud database could not be reached. You can view and print; changes are "
+                               "disabled until you restart with the connection back.")
+            hl.addWidget(offline)
         self.user_label = label("", "muted")
         self.user_label.setTextFormat(Qt.TextFormat.RichText)
         hl.addWidget(self.user_label)
@@ -425,10 +436,16 @@ class MainWindow(QMainWindow):
                            (SELECT COUNT(*) FROM drivers WHERE status='Active') AS d FROM vehicles""") or {}
         self.status_fleet.setText(f"{n.get('v') or 0} vehicles · {n.get('a') or 0} active · {n.get('d') or 0} drivers")
         self.updated.setText(f"Updated {datetime.now():%H:%M:%S}")
-        self.status_tracking.setText("   ·   ".join(t for t in (self.tracking.status_text(),
-                                                                self.mobile.status_text()) if t))
+        self.status_tracking.setText(self._status_text())
+        self.mirror.request()
         if self.current_page() is self.company:
             self.apply_user()  # company name may have changed
+
+    def _status_text(self) -> str:
+        parts = [self.tracking.status_text(), self.mobile.status_text()]
+        if self.mirror.active():
+            parts.append(self.mirror.status)
+        return "   ·   ".join(t for t in parts if t)
 
     def _sync_now(self) -> None:
         if not self.tracking.providers():

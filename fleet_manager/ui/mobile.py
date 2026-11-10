@@ -1,12 +1,12 @@
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QFormLayout, QFrame, QHBoxLayout, QLineEdit, QMessageBox, QSpinBox,
                                QVBoxLayout, QWidget)
 
-from .. import android_access
+from .. import android_access, pairing
 from ..database import Database
 from ..mobile import apply_submission, fetch_pending, load_config, mark_remote, save_config
 from .responsive import FlowLayout
@@ -36,13 +36,13 @@ class MobileService(QObject):
 
     def apply_settings(self) -> None:
         cfg = load_config()
-        if cfg.get("auto") and self.configured():
+        if cfg.get("auto") and self.configured() and not self.db.readonly:
             self.timer.start(max(int(cfg.get("interval_s") or 120), 30) * 1000)
         else:
             self.timer.stop()
 
     def import_now(self, on_done: Callable[[int, str], None] | None = None) -> None:
-        if self.busy or not self.configured():
+        if self.busy or not self.configured() or self.db.readonly:
             return
         self.busy = True
         cfg = load_config()
@@ -135,6 +135,8 @@ class MobileTab(QWidget):
         al.addWidget(label("Android office app", "sectionTitle"))
         self.android_state = label("", "muted")
         self.android_state.setWordWrap(True)
+        self.android_state.setTextFormat(Qt.TextFormat.RichText)
+        al.addWidget(button("Check again", self._load_android, "ghost"))
         al.addWidget(self.android_state)
         abar = FlowLayout()
         abar.addWidget(label("Accounts sign up in the Android app; give them access here.", "muted"))
@@ -153,6 +155,37 @@ class MobileTab(QWidget):
         lay.setSpacing(12)
         lay.addWidget(panel)
         lay.addWidget(android)
+
+        # Connect a phone: one QR code carries the server address and public key to the Android app
+        phone = QFrame()
+        phone.setObjectName("panel")
+        pl = QHBoxLayout(phone)
+        pl.setContentsMargins(18, 14, 18, 14)
+        pl.setSpacing(18)
+        self.qr = label("")
+        self.qr.setFixedSize(220, 220)
+        self.qr.setStyleSheet("background: #ffffff; border-radius: 10px;")
+        self.qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        pl.addWidget(self.qr, 0, Qt.AlignmentFlag.AlignTop)
+        right = QVBoxLayout()
+        right.addWidget(label("Connect a phone", "sectionTitle"))
+        steps = label("1. Install the Fleet Manager Android app.  2. On its sign-in screen tap <b>Scan QR code</b> "
+                      "and photograph this code (or paste the text code below).  3. Sign in or request an "
+                      "account, then grant it office access above. Phones always connect to this company's "
+                      "shared database; the code holds only the server address and its public key.", "muted")
+        steps.setWordWrap(True)
+        steps.setTextFormat(Qt.TextFormat.RichText)
+        right.addWidget(steps)
+        self.code = QLineEdit()
+        self.code.setReadOnly(True)
+        right.addWidget(self.code)
+        cbar = FlowLayout()
+        cbar.addWidget(button("Copy code", self.copy_code))
+        cbar.addWidget(button("Save QR image...", self.save_qr, "ghost"))
+        right.addLayout(cbar)
+        right.addStretch(1)
+        pl.addLayout(right, 1)
+        lay.addWidget(phone)
         lay.addWidget(label("Recent submissions from the driver app", "sectionTitle"))
         lay.addWidget(self.log, 1)
 
@@ -165,21 +198,82 @@ class MobileTab(QWidget):
         self.interval.setValue(int(cfg.get("interval_s") or 120))
         self.state.setText(self.svc.last or ("Not configured" if not self.svc.configured() else ""))
         self._load_android()
+        self._load_pairing()
         rows = self.db.q("SELECT * FROM mobile_imports ORDER BY received_at DESC LIMIT 300")
         fill_table(self.log, ["Received", "Type", "Vehicle", "Driver", "Result", "Details", "Imported at"],
                    [[r["received_at"], r["kind"], r["vehicle_reg"], r["driver"], r["status"], r["message"],
                      r["imported_at"]] for r in rows])
 
+    def _load_pairing(self) -> None:
+        cfg = load_config()
+        try:
+            code = pairing.make_code(cfg.get("url", ""), cfg.get("anon_key", ""), self.db.company()["name"])
+        except pairing.PairingError as exc:
+            self.code.setText("")
+            self.qr.setPixmap(QPixmap())
+            self.qr.setText(f"<span style='color:#172033'>{exc}</span>")
+            self.qr.setWordWrap(True)
+            return
+        self.code.setText(code)
+        pix = QPixmap()
+        pix.loadFromData(pairing.qr_png(code))
+        self.qr.setPixmap(pix.scaled(210, 210, Qt.AspectRatioMode.KeepAspectRatio,
+                                     Qt.TransformationMode.FastTransformation))
+
+    def copy_code(self) -> None:
+        if self.code.text():
+            QGuiApplication.clipboard().setText(self.code.text())
+            self.state.setText("Connection code copied")
+
+    def save_qr(self) -> None:
+        if not self.code.text():
+            return
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getSaveFileName(self, "Save QR code", "fleet-manager-connect.png", "PNG (*.png)")
+        if path:
+            with open(path, "wb") as fh:
+                fh.write(pairing.qr_png(self.code.text(), scale=12))
+
     def _load_android(self) -> None:
         ready, why = android_access.status(self.db)
-        self.android_state.setText(why + ("" if not ready else
-                                          " In Supabase add 'fleet' to Project Settings > Data API > Exposed schemas."))
         self.install_btn.setEnabled(ready)
         rows = android_access.accounts(self.db) if ready else []
         fill_table(self.accounts, ["id", "Email", "Name", "Access", "Created", "Last sign-in"],
                    [[r["id"], r["email"], r["full_name"], r["role"].capitalize() if r["role"] else "No access",
                      r["created"], r["last_sign_in"] or "Never"] for r in rows])
         self.accounts.setColumnHidden(0, True)
+        cfg = load_config()
+        url, key = cfg.get("url", ""), cfg.get("anon_key", "")
+        steps = [
+            (bool(url and key), "Supabase project URL and anon key entered above",
+             "Copy them from Supabase > Project Settings > API, then press Save."),
+            (android_access.same_project(self.db, url), "This app uses that Supabase project's database",
+             "Settings > Database: paste the Supabase connection string (Connect > Session pooler) and restart."),
+            (ready and "installed" in why, "Android access installed", why if not ready else
+             "Press 'Enable Android access' below."),
+            (None, "Schema 'fleet' exposed to the phone app",
+             "Supabase > Project Settings > Data API > Exposed schemas: add 'fleet' and save."),
+            (any(r["role"] in android_access.ROLES for r in rows), "At least one account has office access",
+             "Sign up in the phone app, then select the account below and press 'Grant office access'."),
+        ]
+        self._steps = steps
+        self._render_steps()
+        if url and key:  # the schema check needs the network: do it in the background
+            self.svc.runner.run(lambda: android_access.schema_exposed(url, key), self._schema_checked)
+
+    def _schema_checked(self, result: Any, error: Exception | None) -> None:
+        ok, detail = result if result else (False, str(error))
+        self._steps[3] = (ok, self._steps[3][1], self._steps[3][2] if ok else f"{detail}: {self._steps[3][2]}")
+        self._render_steps()
+
+    def _render_steps(self) -> None:
+        lines = []
+        for ok, title, fix in self._steps:
+            mark, col = (("…", "#94a3b8") if ok is None else ("✓", "#4ade80") if ok else ("✗", "#f87171"))
+            lines.append(f"<span style='color:{col}; font-weight:700'>{mark}</span>&nbsp; <b>{title}</b>"
+                         + ("" if ok else f"<br><span style='color:#8a9bb3'>&nbsp;&nbsp;&nbsp;&nbsp;{fix}</span>"))
+        done = sum(1 for ok, _, _ in self._steps if ok)
+        self.android_state.setText(f"<b>Phone setup: {done} of {len(self._steps)} done</b><br>" + "<br>".join(lines))
 
     def install_android(self) -> None:
         try:
@@ -207,6 +301,7 @@ class MobileTab(QWidget):
     def save(self) -> None:
         save_config(self._cfg())
         self.svc.apply_settings()
+        self._load_pairing()
         self.state.setText("Saved")
 
     def import_now(self) -> None:

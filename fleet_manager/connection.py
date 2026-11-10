@@ -38,6 +38,28 @@ def dsn(cfg: dict[str, Any]) -> str:
     return " ".join(f"{k}={q(v)}" for k, v in parts.items() if v not in ("", None))
 
 
+def parse_uri(uri: str) -> dict[str, Any]:
+    """postgresql://user:password@host:port/dbname (as Supabase's 'Connect' dialog shows it) -> fields."""
+    # parsed by hand: passwords may contain @ : / unescaped, and Supabase shows a "[YOUR-PASSWORD]" placeholder
+    from urllib.parse import unquote
+    scheme, sep, rest = uri.strip().partition("://")
+    if scheme not in ("postgres", "postgresql") or not sep:
+        raise ValueError("That is not a PostgreSQL connection string (it should start with postgresql://).")
+    userinfo, at, hostpart = rest.rpartition("@")
+    if not at:
+        userinfo, hostpart = "", rest
+    hostport, _, path = hostpart.partition("/")
+    host, _, port = hostport.partition(":")
+    user, _, password = userinfo.partition(":")
+    if not host:
+        raise ValueError("The connection string has no server name.")
+    password = unquote(password)
+    if password.startswith("[") and password.endswith("]"):  # placeholder left in: ask for the real one
+        password = ""
+    return {"host": host, "port": int(port) if port.isdigit() else 5432,
+            "dbname": path.partition("?")[0] or "postgres", "user": unquote(user) or "postgres", "password": password}
+
+
 def open_database(cfg: dict[str, Any] | None = None) -> Database:
     if cfg is None:
         if os.environ.get("FLEET_PG_DSN"):

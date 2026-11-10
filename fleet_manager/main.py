@@ -10,7 +10,8 @@ from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 from .auth import has_users, password_problem, set_password
 from .config import APP_NAME, STYLE
 from .connection import open_database
-from .database import Database
+from . import mirror
+from .database import Database, ReadOnlyError
 from .demo import seed_demo
 from .ui.connection import ConnectionDialog
 from .ui.login import CHANGE_DATABASE, LoginDialog, SetupDialog
@@ -42,6 +43,12 @@ def connect(parent_app: QApplication | None) -> Database | None:
         except Exception as exc:  # unreachable server, wrong password, missing driver...
             if parent_app is None:
                 sys.exit(f"Cannot open the database: {exc}")
+            last = mirror.info().get("last_sync")
+            if last and QMessageBox.question(
+                    None, APP_NAME, f"Cannot reach the cloud database:\n\n{exc}\n\nOpen this computer's local copy "
+                    f"instead? It was last synced {last} and opens read-only (view and print, no changes).",
+                    QMessageBox.StandardButton.Open | QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Open:
+                return Database(mirror.default_path(), readonly=True)
             QMessageBox.warning(None, APP_NAME, f"Cannot open the database:\n\n{exc}\n\nCheck the connection settings.")
             if ConnectionDialog().exec() != QDialog.DialogCode.Accepted:
                 return None
@@ -99,6 +106,15 @@ def main() -> None:
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
     app.setWindowIcon(QIcon(str(ICON)))
+    previous_hook = sys.excepthook
+
+    def friendly_errors(kind: type, exc: BaseException, tb: object) -> None:
+        if isinstance(exc, ReadOnlyError):  # a change attempted while offline
+            QMessageBox.information(QApplication.activeWindow(), APP_NAME, str(exc))
+            return
+        previous_hook(kind, exc, tb)
+
+    sys.excepthook = friendly_errors
     if "--smoke-test" in args:
         i = args.index("--smoke-test")
         sys.exit(smoke_test(args[i + 1] if i + 1 < len(args) else "smoke-test.txt"))

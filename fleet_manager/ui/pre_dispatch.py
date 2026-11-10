@@ -67,6 +67,8 @@ BOX, TICK, CROSS = "&#9744;", "&#9745;", "&#9746;"  # rendered with Segoe UI Sym
 
 
 def migrate_wording(db: Database) -> None:
+    if db.readonly:
+        return
     new = VEHICLE_INSPECTION_CHECKS + OPERATIONAL_CHECKS
     if not db.one(f"SELECT 1 AS x FROM dispatch_checks WHERE item IN ({','.join('?' * len(_OLD_WORDING))}) LIMIT 1",
                   _OLD_WORDING):
@@ -219,6 +221,8 @@ class PreDispatchTab(QWidget):
         self.load_checks()
 
     def _ensure_checks(self, dispatch_id: int) -> None:
+        if self.db.readonly:
+            return
         for category, checks in CHECKLISTS:
             self.db.many("INSERT OR IGNORE INTO dispatch_checks (dispatch_id, category, item) VALUES (?,?,?)",
                          [(dispatch_id, category, item) for item in checks])

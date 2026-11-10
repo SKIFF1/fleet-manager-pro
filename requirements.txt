@@ -1,3 +1,5 @@
 PySide6>=6.5
 # PostgreSQL / Supabase database (Settings > Database). Not needed for a local database file.
 psycopg[binary]>=3.1
+# QR code for "Connect a phone" (Settings > Mobile app)
+segno>=1.6

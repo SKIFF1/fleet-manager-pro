@@ -27,9 +27,13 @@ class _Job(QRunnable):
 
     def run(self) -> None:
         try:
-            self.signals.done.emit(self.job_id, self.fn(), None)
+            result, error = self.fn(), None
         except Exception as exc:  # reported to the user, never raised on the worker thread
-            self.signals.done.emit(self.job_id, None, exc)
+            result, error = None, exc
+        try:
+            self.signals.done.emit(self.job_id, result, error)
+        except RuntimeError:
+            pass  # the app closed while this job was running: nobody is left to tell
 
 
 class TrackingService(QObject):
@@ -57,7 +61,7 @@ class TrackingService(QObject):
         return int(self.db.setting("tracking_interval_s", str(TRACK_SYNC_SECONDS)))
 
     def apply_settings(self) -> None:
-        if self.auto and self.providers():
+        if self.auto and self.providers() and not self.db.readonly:
             self.timer.start(self.interval * 1000)
         else:
             self.timer.stop()
@@ -83,6 +87,8 @@ class TrackingService(QObject):
             callback(result, error)
 
     def sync_all(self) -> None:
+        if self.db.readonly:
+            return
         for row in self.providers():
             self.sync(row)
 

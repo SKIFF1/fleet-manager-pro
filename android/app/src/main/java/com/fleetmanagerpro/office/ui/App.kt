@@ -48,6 +48,9 @@ import com.fleetmanagerpro.office.data.Repo
 import com.fleetmanagerpro.office.data.Session
 import com.fleetmanagerpro.office.data.Supabase
 import kotlinx.coroutines.launch
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.delay
 
 enum class Tab(val label: String, val icon: ImageVector) {
     Home("Home", Icons.Filled.Home),
@@ -73,7 +76,24 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var version by mutableStateOf(0)  // bump to make screens reload after a change
         private set
 
+    var lastSync by mutableStateOf("")
+
     fun changed() { version++ }
+
+    /** Called by screens after a successful load from the server. */
+    fun synced() {
+        lastSync = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date())
+    }
+
+    /** Switched to another server: its sessions and data are separate, so start from the sign-in screen. */
+    fun connected(info: com.fleetmanagerpro.office.data.ServerInfo) {
+        session = null
+        company = info.company
+        settingsOpen = false
+        lastSync = ""
+        tab = Tab.Home
+        changed()
+    }
 
     fun updateTextScale(v: Float) {
         textScale = v
@@ -125,6 +145,14 @@ fun FleetApp(model: AppModel) {
 @Composable
 private fun MainShell(model: AppModel) {
     LaunchedEffect(model.session) { if (model.company.isBlank()) model.run { model.company = model.repo.companyName() } }
+    var refreshing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {  // keep pulling new transactions while the app is open
+        while (true) {
+            delay(60_000)
+            model.changed()
+        }
+    }
     BackHandler(enabled = model.tab != Tab.Home) { model.tab = Tab.Home }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp   // tablets / landscape: side rail instead of a bottom bar
@@ -137,7 +165,8 @@ private fun MainShell(model: AppModel) {
                         Column {
                             Text(model.tab.label.let { if (it == "Docs") "Documents" else if (it == "Dispatch") "Dispatches" else it },
                                 fontWeight = FontWeight.Bold)
-                            if (model.company.isNotBlank()) Text(model.company, fontSize = 12.sp, color = Palette.muted)
+                            Text(listOf(model.company, if (model.lastSync.isNotBlank()) "synced ${model.lastSync}" else "")
+                                .filter { it.isNotBlank() }.joinToString(" · "), fontSize = 12.sp, color = Palette.muted)
                         }
                     },
                     actions = {
@@ -162,7 +191,19 @@ private fun MainShell(model: AppModel) {
                             icon = { Icon(t.icon, t.label) }, label = { Text(t.label) })
                     }
                 }
-                Box(Modifier.weight(1f).fillMaxSize()) {
+                // pull down on any list to fetch the latest transactions from the shared database
+                PullToRefreshBox(
+                    isRefreshing = refreshing,
+                    onRefresh = {
+                        scope.launch {
+                            refreshing = true
+                            model.changed()
+                            delay(900)
+                            refreshing = false
+                        }
+                    },
+                    modifier = Modifier.weight(1f).fillMaxSize(),
+                ) {
                     when (model.tab) {
                         Tab.Home -> HomeScreen(model)
                         Tab.Dispatches -> DispatchesScreen(model)
@@ -185,6 +226,7 @@ fun <T> rememberLoad(model: AppModel, key: Any?, load: suspend () -> T): LoadSta
         try {
             state.data = load()
             state.error = null
+            model.synced()
         } catch (e: ApiException) {
             state.error = e.message
             if (e.code == 401) model.session = null

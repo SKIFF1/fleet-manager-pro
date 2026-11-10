@@ -60,7 +60,8 @@ def authenticate(db: Database, username: str, password: str) -> Row | None:
     ok = verify_password(password, user["pw_hash"] if user else hash_password("timing-dummy"))
     if not (user and ok and user["active"]):
         return None
-    db.x("UPDATE users SET last_login=? WHERE id=?", (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), user["id"]))
+    if not db.readonly:  # offline copy: sign-in works, nothing is recorded
+        db.x("UPDATE users SET last_login=? WHERE id=?", (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), user["id"]))
     return user
 
 

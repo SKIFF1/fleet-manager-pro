@@ -19,17 +19,26 @@ Get the latest files from **Releases**:
 
 ## Android office app: setup
 
-The Android app works on the shared Supabase database, so the Windows app must use it too:
+The Android app works on the shared Supabase database, so the Windows app must use it too.
+**Settings › Mobile app** shows a checklist with each step marked done or not done.
 
-1. In the Windows app, open **Settings › Database** and connect to the Supabase PostgreSQL database.
-   Keep schema `fleet`.
-2. Open **Settings › Mobile app** and press **Enable Android access**. This installs row-level security
-   and the server functions.
+1. In the Windows app, open **Settings › Database**. Paste the Supabase connection string (in Supabase:
+   **Connect** › **Session pooler**), put in your database password, then restart. Keep schema `fleet`.
+2. Open **Settings › Mobile app**, enter the project URL and the anon key, and press **Enable Android access**.
 3. In Supabase, add `fleet` to **Project Settings › Data API › Exposed schemas**.
-4. On the phone, open **Server settings** and enter the project URL and the anon key. Then tap
-   **Request an account**.
-5. Back in the Windows app, open **Settings › Mobile app › Android accounts**, select the account and
-   press **Grant office access**.
+4. On the phone, tap **Scan QR code** and photograph the QR code from **Settings › Mobile app › Connect a
+   phone**. Then tap **Request an account**.
+5. Back in the Windows app, open **Android accounts**, select the account and press **Grant office access**.
+
+## Local copy
+
+While the Windows app uses a cloud database, it keeps an exact copy in
+`%USERPROFILE%\.fleet_manager\local_copy.db`. The cloud controls the copy: new and changed records are copied
+in, and anything deleted in the cloud is deleted locally. The copy syncs every 5 minutes, soon after any
+change, and on **Settings › Database › Sync now**.
+
+If the cloud can't be reached at start-up, the app offers to open the local copy **read-only**. You can view
+and print, but you can't change anything until the connection is back.
 
 ## Build
 

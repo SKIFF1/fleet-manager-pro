@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterator, Sequence
+from urllib.parse import quote
 
 from .config import CURRENCY, DB_PATH, SCHEMA
 
@@ -42,6 +43,14 @@ def money(v: float) -> str:
     return f"{CURRENCY}{v:,.2f}"
 
 
+class ReadOnlyError(Exception):
+    """A change was attempted while working on the offline local copy."""
+
+    def __init__(self) -> None:
+        super().__init__("You are offline, working on the local copy (read-only). Changes are saved to the cloud "
+                         "database, so they are disabled until the connection is back.")
+
+
 # tables whose primary key is not an "id" column (no RETURNING id on insert)
 _NO_ID = {"app_settings", "tracking_devices", "dispatch_handover", "mobile_imports"}
 _INSERT_TABLE = re.compile(r"^\s*INSERT\s+(?:OR\s+IGNORE\s+)?INTO\s+(\w+)", re.I)
@@ -62,8 +71,11 @@ class Database:
     this class translates the few differences for PostgreSQL.
     """
 
-    def __init__(self, path: Path | str = DB_PATH, dsn: str | None = None, schema: str = "") -> None:
+    def __init__(self, path: Path | str = DB_PATH, dsn: str | None = None, schema: str = "",
+                 readonly: bool = False) -> None:
         self.user: Row | None = None  # signed-in user, set by the login screen
+        # read-only: the offline local copy of a cloud database (the cloud controls it; no edits offline)
+        self.readonly = readonly and not dsn
         self.dsn = dsn
         # PostgreSQL schema for the app's tables. On Supabase keep them out of "public", which the web API exposes.
         self.schema = re.sub(r"\W", "", schema or "")
@@ -71,13 +83,15 @@ class Database:
         self.path = Path(path)
         self._tx = 0
         self._connect()
-        self._create_schema()
-        self._migrate_schema()
+        if not self.readonly:
+            self._create_schema()
+            self._migrate_schema()
 
     # ── connection ──
     def _connect(self) -> None:
         if self.kind == "sqlite":
-            self.con: Any = sqlite3.connect(str(self.path))
+            self.con: Any = (sqlite3.connect(f"file:{quote(self.path.as_posix())}?mode=ro", uri=True) if self.readonly
+                             else sqlite3.connect(str(self.path)))
             self.con.row_factory = sqlite3.Row
             self.con.execute("PRAGMA foreign_keys = ON")
             return
@@ -163,6 +177,8 @@ class Database:
 
     def exec(self, sql: str, params: Sequence[Any] = ()) -> Any:
         """Execute without committing (use inside transaction()); returns the cursor."""
+        if self.readonly and not sql.lstrip().upper().startswith(("SELECT", "WITH", "PRAGMA")):
+            raise ReadOnlyError()
         if self.kind == "sqlite":
             return self.con.execute(sql, tuple(params))
         if self.con.closed:  # server connection dropped: reconnect once
@@ -206,6 +222,8 @@ class Database:
         return cur.lastrowid or 0
 
     def many(self, sql: str, rows: Sequence[Sequence[Any]]) -> None:
+        if self.readonly:
+            raise ReadOnlyError()
         if self.kind == "sqlite":
             self.con.executemany(sql, rows)
             if not self._tx:
