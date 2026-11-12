@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.AccountBox
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Settings
@@ -69,6 +70,7 @@ enum class Tab(val label: String, val icon: ImageVector) {
     Fleet("Fleet", Icons.Filled.LocationOn),
     Fuel("Fuel", Icons.Filled.ShoppingCart),
     Documents("Docs", Icons.Filled.AccountBox),
+    Reports("Reports", Icons.Filled.DateRange),
 }
 
 /** App-wide state: connection, signed-in account, text size, current tab, messages. */
@@ -80,7 +82,6 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var session by mutableStateOf(api.session)
     var tab by mutableStateOf(Tab.Home)
     var settingsOpen by mutableStateOf(false)
-    var reportsOpen by mutableStateOf(false)
     var company by mutableStateOf("")
     var textScale by mutableFloatStateOf(prefs.getFloat("text_scale", 1f))
         private set
@@ -193,7 +194,6 @@ fun FleetApp(model: AppModel) {
                         s == null || !model.api.configured -> LoginScreen(model)
                         !s.isOffice -> WaitingForAccess(model)
                         model.settingsOpen -> SettingsScreen(model)
-                        model.reportsOpen -> ReportsScreen(model)
                         else -> MainShell(model)
                     }
                 }
@@ -231,7 +231,6 @@ private fun MainShell(model: AppModel) {
                         }
                     },
                     actions = {
-                        TextButton(onClick = { model.reportsOpen = true }) { Text("Reports") }
                         IconButton(onClick = { model.settingsOpen = true }) { Icon(Icons.Filled.Settings, "Settings") }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Palette.bg),
@@ -272,6 +271,7 @@ private fun MainShell(model: AppModel) {
                         Tab.Fleet -> FleetScreen(model)
                         Tab.Fuel -> FuelScreen(model)
                         Tab.Documents -> DocumentsScreen(model)
+                        Tab.Reports -> ReportsScreen(model)
                     }
                 }
             }

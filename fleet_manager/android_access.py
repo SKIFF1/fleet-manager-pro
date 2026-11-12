@@ -31,7 +31,10 @@ def status(db: Database) -> tuple[bool, str]:
     installed = db.one("SELECT to_regprocedure('fleet.save_dispatch(jsonb)') IS NOT NULL AS ok")["ok"]
     if not installed:
         return True, "Ready to install. Press 'Enable Android access'."
-    current = all(db.one(f"SELECT to_regprocedure('{f}') IS NOT NULL AS ok")["ok"] for f in LATEST) and         db.one("SELECT to_regclass('public.mobile_submissions') IS NOT NULL AS ok")["ok"]
+    current = all(db.one(f"SELECT to_regprocedure('{f}') IS NOT NULL AS ok")["ok"] for f in LATEST) and db.one(
+        """SELECT to_regclass('public.mobile_submissions') IS NOT NULL
+                  AND position('Cost/kg' in pg_get_functiondef('fleet.report(text,text,text,integer)'::regprocedure)) > 0
+                  AS ok""")["ok"]
     return True, ("Android access is installed." if current else
                   "Out of date for this version: press 'Enable Android access' again to update it.")
 

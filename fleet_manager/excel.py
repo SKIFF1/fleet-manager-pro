@@ -51,6 +51,8 @@ def _format(header: str, value: object) -> str | None:
         return "0.0"
     if isinstance(value, int):
         return "#,##0"
+    if h.endswith("/kg"):
+        return "#,##0.0000"
     if any(w in h for w in MONEY_WORDS):
         return "#,##0.00"
     if h in ("km/l", "l/100km") or "per 100" in h:

@@ -135,6 +135,7 @@ def r_truck_analysis(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]
             "Tolls": k["Toll"], "Other": k["Other"], "Total expenses": k["Total cost"],
             "Fuel % of expenses": div(k["Fuel cost"], k["Total cost"]) * 100,
             "Revenue": k["Revenue"], "Margin": k["Margin"], "Margin %": k["Margin %"], "Cost/km": k["Cost/km"],
+            "Cost/kg": k["Cost/kg"],
             "Cost/km vs fleet %": (div(k["Cost/km"], avg_cost_km) - 1) * 100 if k["Cost/km"] and avg_cost_km else 0.0,
             "Rank (margin)": rank[k["Vehicle"]], "Compliance flags": k["Compliance flags"],
         })
@@ -154,7 +155,7 @@ def r_monthly_trend(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
                         "Fuel cost": k["Fuel cost"], "Maintenance": k["Maintenance"],
                         "Other costs": k["Driver cost"] + k["Toll"] + k["Other"], "Total expenses": k["Total cost"],
                         "Revenue": k["Revenue"], "Margin": k["Margin"], "Margin %": k["Margin %"],
-                        "Cost/km": k["Cost/km"]})
+                        "Cost/km": k["Cost/km"], "Cost/kg": k["Cost/kg"]})
     return out
 
 
@@ -182,7 +183,8 @@ def r_monthly_summary(a: Analytics, s: str, e: str, vid: int | None) -> list[Row
             "Delivered in full %": div(delivered, len(stops)) * 100, "Fuel L": fuel, "km/L": div(km, fuel),
             "Fuel cost": sum(k["Fuel cost"] for k in ks), "Maintenance": sum(k["Maintenance"] for k in ks),
             "Total expenses": cost, "Revenue": rev, "Margin": rev - cost, "Margin %": div(rev - cost, rev) * 100,
-            "Cost/km": div(cost, km), "Overspeed events": sum(b["events"] for b in beh),
+            "Cost/km": div(cost, km), "Cost/kg": div(cost, sum(k["Tonnes"] for k in ks) * 1000.0),
+            "Overspeed events": sum(b["events"] for b in beh),
             "Non-compliance": sum(len(b["major"]) + len(b["minor"]) for b in beh),
             "Avg driver score": div(sum(b["score"] for b in beh), len(beh)) if beh else 0.0,
         })

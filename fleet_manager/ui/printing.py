@@ -69,9 +69,9 @@ def footer(db: Database) -> str:
         f"{escape(company_name(db))} · {APP_NAME}</p>")
 
 
-def fmt(v: Any) -> str:
+def fmt(v: Any, header: str = "") -> str:
     if isinstance(v, float):
-        return f"{v:,.2f}"
+        return f"{v:,.4f}" if header.endswith("/kg") else f"{v:,.2f}"
     if isinstance(v, int) and not isinstance(v, bool):
         return f"{v:,}"
     return "" if v is None else str(v)
@@ -81,8 +81,8 @@ def table_html(headers: Sequence[str], rows: Sequence[Sequence[Any]]) -> str:
     head = "".join(f"<th>{escape(h)}</th>" for h in headers)
     body = "".join(
         f"<tr class='{'alt' if i % 2 else ''}'>" + "".join(
-            f"<td class='{'num' if isinstance(v, (int, float)) and not isinstance(v, bool) else ''}'>{escape(fmt(v))}</td>"
-            for v in row) + "</tr>"
+            f"<td class='{'num' if isinstance(v, (int, float)) and not isinstance(v, bool) else ''}'>{escape(fmt(v, str(h)))}</td>"
+            for h, v in zip(headers, row)) + "</tr>"
         for i, row in enumerate(rows))
     return f"<table class='data' cellspacing='0'><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 

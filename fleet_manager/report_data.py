@@ -16,7 +16,7 @@ def r_kpi(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
     return _pick(a.vehicle_kpis(s, e, vid), (
         "Vehicle", "Trips", "Distance km", "GPS km", "Tonnes", "Kg delivered / km", "Load factor %", "Utilisation %",
         "Fuel L", "km/L", "L/100km", "km/L vs fleet %", "Total cost", "Revenue", "Margin", "Margin %",
-        "Cost/km", "Cost/tonne", "Revenue/km", "Compliance flags"))
+        "Cost/km", "Cost/tonne", "Cost/kg", "Revenue/km", "Compliance flags"))
 
 
 def r_matrix(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
@@ -27,7 +27,7 @@ def r_matrix(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
 def r_costing(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
     return _pick(a.vehicle_kpis(s, e, vid), (
         "Vehicle", "Fuel cost", "Maintenance", "Driver cost", "Toll", "Other", "Total cost", "Distance km",
-        "Cost/km", "Cost/tonne-km", "Revenue", "Margin", "Margin %"))
+        "Cost/km", "Cost/tonne-km", "Cost/kg", "Revenue", "Margin", "Margin %"))
 
 
 def r_fuel(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
@@ -102,6 +102,7 @@ def _group(a: Analytics, s: str, e: str, vid: int | None, label: str, keyfn: Cal
         g["Margin"] = g["Revenue"] - g["Total cost"]
         g["Margin %"] = div(g["Margin"], g["Revenue"]) * 100
         g["Cost/tonne"] = div(g["Total cost"], g["Tonnes"])
+        g["Cost/kg"] = div(g["Total cost"], g["Tonnes"] * 1000.0)
         g["Revenue/tonne"] = div(g["Revenue"], g["Tonnes"])
     return sorted(groups.values(), key=lambda g: g[label])
 

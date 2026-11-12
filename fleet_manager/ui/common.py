@@ -126,11 +126,12 @@ def fill_table(table: QTableWidget, headers: Sequence[str], rows: Sequence[Seque
     table.setColumnCount(len(headers))
     table.setHorizontalHeaderLabels(list(headers))
     table.setRowCount(len(rows))
+    places = [4 if str(h).endswith("/kg") else 2 for h in headers]  # cost per kg is a few cents
     for r, row in enumerate(rows):
         for c, val in enumerate(row):
             item = QTableWidgetItem()
             if isinstance(val, (int, float)) and not isinstance(val, bool):
-                item.setData(Qt.ItemDataRole.DisplayRole, round(val, 2) if isinstance(val, float) else val)
+                item.setData(Qt.ItemDataRole.DisplayRole, round(val, places[c]) if isinstance(val, float) else val)
                 item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             else:
                 text = "" if val is None else str(val)

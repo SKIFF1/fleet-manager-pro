@@ -254,7 +254,7 @@ class Analytics:
                 "Maintenance": maint, "Driver cost": drv, "Toll": toll, "Other": oth,
                 "Total cost": total, "Revenue": rev, "Margin": rev - total,
                 "Margin %": div(rev - total, rev) * 100,
-                "Cost/km": div(total, km), "Cost/tonne": div(total, tonnes),
+                "Cost/km": div(total, km), "Cost/tonne": div(total, tonnes), "Cost/kg": div(total, tonnes * 1000.0),
                 "Cost/tonne-km": div(total, tkm), "Revenue/km": div(rev, km),
                 "Compliance flags": sum(len(self.issues(d, costing=False)) for d in ds),
             })

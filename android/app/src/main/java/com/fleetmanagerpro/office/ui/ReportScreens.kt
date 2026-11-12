@@ -1,6 +1,5 @@
 package com.fleetmanagerpro.office.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -19,11 +18,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -63,10 +58,12 @@ private fun periods(): List<Pair<String, Pair<String, String>>> {
     )
 }
 
-private fun show(v: Any?): String = when (v) {
+/** [label] is the column or figure name: cost per kg is a few cents, so it keeps 4 decimals. */
+private fun show(v: Any?, label: String = ""): String = when (v) {
     null -> "-"
     is Int, is Long -> "%,d".format(v)
-    is Double -> if (v == Math.floor(v) && kotlin.math.abs(v) < 1e12) "%,.0f".format(v) else "%,.2f".format(v)
+    is Double -> if (v == Math.floor(v) && kotlin.math.abs(v) < 1e12) "%,.0f".format(v)
+                 else if (label.endsWith("/kg") || label.endsWith("per kg")) "%,.4f".format(v) else "%,.2f".format(v)
     is Number -> v.toString()
     else -> v.toString()
 }
@@ -81,7 +78,6 @@ private fun tone(v: Any?): Color? = when (v) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReportsScreen(model: AppModel) {
-    BackHandler { model.reportsOpen = false }
     var report by remember { mutableStateOf(REPORTS[0]) }
     val presets = remember { periods() }
     var period by remember { mutableStateOf(presets[0]) }
@@ -89,13 +85,9 @@ fun ReportsScreen(model: AppModel) {
         model.repo.report(report.first, period.second.first, period.second.second)
     }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { model.reportsOpen = false }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-            Column(Modifier.weight(1f)) {
-                Text(report.third, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Text("${period.second.first} to ${period.second.second} · ${model.company}", color = Palette.muted,
-                    fontSize = 13.sp)
-            }
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+            Text(report.third, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text("${period.second.first} to ${period.second.second}", color = Palette.muted, fontSize = 13.sp)
         }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -118,7 +110,7 @@ fun ReportsScreen(model: AppModel) {
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface)
                         .border(1.dp, Palette.border, RoundedCornerShape(12.dp)).padding(12.dp)) {
                         Text(show(row[0]), color = Palette.muted, fontSize = 12.sp)
-                        Text(show(row.getOrNull(1)), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Text(show(row.getOrNull(1), show(row[0])), fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -145,7 +137,7 @@ fun ReportsScreen(model: AppModel) {
                             if (c == "Rating" || c == "Details") return@forEach
                             Column(Modifier.widthIn(min = 90.dp)) {
                                 Text(c, color = Palette.muted, fontSize = 11.sp)
-                                Text(show(v), color = tone(v) ?: Palette.text, fontWeight = FontWeight.SemiBold)
+                                Text(show(v, c), color = tone(v) ?: Palette.text, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }

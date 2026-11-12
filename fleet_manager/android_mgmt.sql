@@ -191,7 +191,7 @@ begin
   if p_name = 'trucks' then
     cols := array['Vehicle', 'Trips', 'Loads (t)', 'Distance km', 'Load factor %', 'Fuel L', 'km/L', 'Fuel cost',
                   'Maintenance', 'Driver, tolls & other', 'Total expenses', 'Revenue', 'Margin', 'Margin %',
-                  'Cost/km', 'Cost/km vs fleet %'];
+                  'Cost/km', 'Cost/kg', 'Cost/km vs fleet %'];
     with t as (select *, fuel_cost + maint + other_cost as total from fleet.truck_figures(p_start, p_end, p_vehicle)),
          a as (select sum(f.fuel_cost + f.maint + f.other_cost) filter (where f.trips > 0)
                         / nullif(sum(f.km) filter (where f.trips > 0), 0) as avg_ckm
@@ -202,12 +202,13 @@ begin
              round(maint::numeric, 2), round(other_cost::numeric, 2), round(total::numeric, 2),
              round(revenue::numeric, 2), round((revenue - total)::numeric, 2),
              round(((revenue - total) / nullif(revenue, 0) * 100)::numeric, 1),
-             round((total / nullif(km, 0))::numeric, 2),
+             round((total / nullif(km, 0))::numeric, 2), round((total / nullif(tonnes * 1000, 0))::numeric, 4),
              round(((total / nullif(km, 0)) / nullif(a.avg_ckm, 0) * 100 - 100)::numeric, 1)) order by reg), '[]')
       into r from t, a;
   elsif p_name = 'months' then
     cols := array['Month', 'Trips', 'Completed', 'Distance km', 'Loads (t)', 'Deliveries', 'Delivered in full %',
-                  'Fuel L', 'km/L', 'Total expenses', 'Revenue', 'Margin', 'Margin %', 'Overspeed events',
+                  'Fuel L', 'km/L', 'Total expenses', 'Revenue', 'Margin', 'Margin %', 'Cost/km', 'Cost/kg',
+                  'Overspeed events',
                   'Non-compliance', 'Avg driver score'];
     with m as (
       select to_char(g, 'YYYY-MM') as label, greatest(g::date, p_start::date)::text as ms,
@@ -240,6 +241,7 @@ begin
              round((delivered::numeric / nullif(deliveries, 0) * 100), 1), round(fuel_l::numeric, 1),
              round((km / nullif(fuel_l, 0))::numeric, 2), round(total::numeric, 2), round(revenue::numeric, 2),
              round((revenue - total)::numeric, 2), round(((revenue - total) / nullif(revenue, 0) * 100)::numeric, 1),
+             round((total / nullif(km, 0))::numeric, 2), round((total / nullif(tonnes * 1000, 0))::numeric, 4),
              (select coalesce(sum((b ->> 'events')::int), 0) from jsonb_array_elements(beh) b),
              (select coalesce(sum(jsonb_array_length(b -> 'major') + jsonb_array_length(b -> 'minor')), 0)
                 from jsonb_array_elements(beh) b),
@@ -298,6 +300,8 @@ begin
              jsonb_build_array('Margin %', round(((revenue - fuel_cost - maint - other_cost) / nullif(revenue, 0) * 100)
                                                  ::numeric, 1)),
              jsonb_build_array('Cost per km', round(((fuel_cost + maint + other_cost) / nullif(km, 0))::numeric, 2)),
+             jsonb_build_array('Cost per kg', round(((fuel_cost + maint + other_cost) / nullif(tonnes * 1000, 0))
+                                                    ::numeric, 4)),
              jsonb_build_array('Overspeed events', (select coalesce(sum((b ->> 'events')::int), 0) from b)),
              jsonb_build_array('Non-compliance issues', (select coalesce(sum(jsonb_array_length(b -> 'major')
                                                           + jsonb_array_length(b -> 'minor')), 0) from b)),
