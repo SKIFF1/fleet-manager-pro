@@ -114,6 +114,7 @@ def _seed(db: Database) -> None:
     for s in stops:
         names.setdefault(s[0], []).append(s[3])
     db.many("UPDATE dispatches SET customer=? WHERE id=?", [(", ".join(v), k) for k, v in names.items()])
+    _trip_history(db, rnd, dids)
     for i, n in enumerate(["tendai", "farai", "blessing", "tatenda"]):
         db.x("UPDATE drivers SET email=? WHERE id=?", (f"{n}@drivers.example.com", dids[i]))
     fills = db.q("SELECT f.id, f.date, f.litres, f.cost, f.station, v.reg FROM fuel_logs f "
@@ -145,3 +146,48 @@ def _receipt_pdf(f: dict) -> bytes:
     out += f"xref{nl}0 {len(objs) + 1}{nl}0000000000 65535 f {nl}" + "".join(f"{o:010d} 00000 n {nl}" for o in offsets)
     out += f"trailer{nl}<< /Size {len(objs) + 1} /Root 1 0 R >>{nl}startxref{nl}{xref}{nl}%%EOF{nl}"
     return out.encode("latin-1")
+
+
+def _trip_history(db: Database, rnd: random.Random, dids: list[int]) -> None:
+    """Completed demo trips get times, a released checklist, a GPS trace and (mostly) proof of delivery,
+    so behaviour and analysis reports have something to show. Drivers have different habits on purpose."""
+    from .ui.pre_dispatch import CHECKLISTS  # noqa: PLC0415
+    items = [(cat, it) for cat, its in CHECKLISTS for it in its]
+    habit = {dids[0]: 0.02, dids[1]: 0.25, dids[2]: 0.06, dids[3]: 0.12}  # share of readings above the limit
+    sloppy = {dids[1]: 0.25, dids[3]: 0.1}  # share of trips released without a full checklist / countersign
+    checks, hand, gps, times = [], [], [], []
+    trips = db.q("""SELECT d.id, d.ref, d.date, d.vehicle_id, d.driver_id, d.distance_km, v.speed_limit_kmh, dr.name
+                    FROM dispatches d JOIN vehicles v ON v.id=d.vehicle_id JOIN drivers dr ON dr.id=d.driver_id
+                    WHERE d.status='Completed' ORDER BY d.id""")
+    for d in trips:
+        hours = max(d["distance_km"] / 62.0, 2.0)
+        start = datetime.fromisoformat(d["date"]).replace(hour=6, minute=rnd.randint(0, 50))
+        end = start + timedelta(hours=hours)
+        times.append((start.strftime("%Y-%m-%d %H:%M:%S"), end.strftime("%Y-%m-%d %H:%M:%S"), d["id"]))
+        skip = rnd.random() < sloppy.get(d["driver_id"], 0.0)
+        stamp = (start - timedelta(minutes=40)).strftime("%Y-%m-%d %H:%M:%S")
+        for n, (cat, it) in enumerate(items):
+            if skip and n % 5 == 0:
+                continue
+            checks.append((d["id"], cat, it, "Pass", "Fleet controller", stamp))
+        hand.append((d["id"], "Fleet controller", d["name"], "Fleet controller", 0 if skip else 1,
+                     None if skip else stamp))
+        limit = float(d["speed_limit_kmh"] or 80)
+        lat, lon = -17.8 + rnd.uniform(-1, 1), 31.0 + rnd.uniform(-1, 1)
+        for i in range(14):  # one reading every ~hours/14, a short burst over the limit now and then
+            ts = start + timedelta(hours=hours * i / 13)
+            fast = rnd.random() < habit.get(d["driver_id"], 0.05)
+            speed = limit + rnd.uniform(8, 28) if fast else rnd.uniform(35, limit - 2)
+            lat += rnd.uniform(-0.08, 0.08)
+            lon += rnd.uniform(-0.08, 0.08)
+            gps.append((d["vehicle_id"], ts.strftime("%Y-%m-%d %H:%M:%S"), lat, lon, round(speed, 1), "Demo history"))
+    db.many("UPDATE dispatches SET started_at=?, completed_at=? WHERE id=?", times)
+    db.many("INSERT INTO dispatch_checks (dispatch_id, category, item, status, checked_by, checked_at) "
+            "VALUES (?,?,?,?,?,?)", checks)
+    db.many("INSERT INTO dispatch_handover (dispatch_id, handed_over_by, taken_over_by, inspected_by, acknowledged, "
+            "acknowledged_at) VALUES (?,?,?,?,?,?)", hand)
+    db.many("INSERT INTO gps_points (vehicle_id, ts, lat, lon, speed, source) VALUES (?,?,?,?,?,?)", gps)
+    for d in trips:
+        if rnd.random() < 0.85:
+            add_bytes(db, b"%PDF-1.4\n% demo signed delivery note\n", f"POD_{d['ref']}.pdf", "Delivery note / POD",
+                      "dispatch", d["id"], title=f"Signed delivery note {d['ref']}", uploaded_by="Demo data")

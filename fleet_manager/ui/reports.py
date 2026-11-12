@@ -1,9 +1,10 @@
 import csv
+import os
 from datetime import date, timedelta
 
-from PySide6.QtCore import QDate
-from PySide6.QtGui import QTextDocument
-from PySide6.QtWidgets import (QComboBox, QDateEdit, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
+from PySide6.QtCore import QDate, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QTextDocument
+from PySide6.QtWidgets import (QApplication, QComboBox, QDateEdit, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
                                QGridLayout, QMessageBox, QVBoxLayout, QWidget)
 
 from ..analytics import Analytics
@@ -11,8 +12,27 @@ from ..database import Database, Row, haversine_km
 from ..records import TRAINING_FIELDS, TRIP_ACTIVITY_FIELDS, TRIP_SHEET_FIELDS
 from ..report_data import REPORTS
 from .responsive import AdaptiveBox, FlowLayout
-from .common import RecordDialog, StatCard, button, export_table_csv, fill_table, label, make_table
+from .common import RecordDialog, StatCard, button, export_table_csv, fill_table, label, make_table, more_button
 from .printing import build_document, company_name, print_preview, save_pdf, table_html
+
+
+def _month_start(d: date, back: int = 0) -> date:
+    y, m = d.year, d.month - back
+    while m <= 0:
+        m += 12
+        y -= 1
+    return date(y, m, 1)
+
+
+PERIODS = {
+    "Last 30 days": lambda t: (t - timedelta(days=30), t),
+    "This month": lambda t: (_month_start(t), t),
+    "Last month": lambda t: (_month_start(t, 1), _month_start(t) - timedelta(days=1)),
+    "Last 3 months": lambda t: (_month_start(t, 2), t),
+    "Last 6 months": lambda t: (_month_start(t, 5), t),
+    "This year": lambda t: (date(t.year, 1, 1), t),
+    "Last 12 months": lambda t: (_month_start(t, 11), t),
+}
 
 
 class FuelCalculatorTab(QWidget):
@@ -213,14 +233,21 @@ class ReportsTab(QWidget):
         for de in (self.start, self.end):
             de.setCalendarPopup(True)
             de.setDisplayFormat("yyyy-MM-dd")
-        self.report.setMinimumWidth(300)
+        self.report.setMinimumWidth(260)
+        self.period = QComboBox()
+        self.period.addItems(list(PERIODS) + ["Custom dates"])
+        self.period.setCurrentText("Last 30 days")
+        self.period.currentTextChanged.connect(self._period)
+        for de in (self.start, self.end):
+            de.dateChanged.connect(lambda *_: self._custom())
         bar = FlowLayout()
-        for w in (self.report, self.vehicle, label("From", "muted"), self.start, label("To", "muted"), self.end):
+        for w in (self.report, self.vehicle, self.period, self.start, label("to", "muted"), self.end):
             bar.addWidget(w)
         bar.addStretch(1)
-        bar.addWidget(button("Export CSV", self.export_csv, "ghost"))
-        bar.addWidget(button("Save PDF", self.export_pdf, "ghost"))
-        bar.addWidget(button("Print...", self.print_report, tip="Print preview with company letterhead (Ctrl+P)"))
+        bar.addWidget(more_button([("This report (.xlsx)", self.export_excel),
+                                   ("All reports, one tab each (.xlsx)", self.export_excel_pack)], "Export to Excel"))
+        bar.addWidget(more_button([("Print...", self.print_report), ("Save PDF...", self.export_pdf),
+                                   ("Export CSV", self.export_csv)]))
         bar.addWidget(button("Run report", self.run, "primary"))
         self.status = label("", "muted")
         self.table = make_table()
@@ -249,6 +276,66 @@ class ReportsTab(QWidget):
         fill_table(self.table, headers, [[r[h] for h in headers] for r in self.rows])
         self.status.setText(f"{len(self.rows)} rows · {self.report.currentText()} · "
                             f"{self.start.date().toString('yyyy-MM-dd')} to {self.end.date().toString('yyyy-MM-dd')}")
+
+    def _period(self, name: str) -> None:
+        if name in PERIODS:
+            s, e = PERIODS[name](date.today())
+            for de, d in ((self.start, s), (self.end, e)):
+                de.blockSignals(True)
+                de.setDate(QDate(d.year, d.month, d.day))
+                de.blockSignals(False)
+            self.run()
+
+    def _custom(self) -> None:
+        self.period.blockSignals(True)
+        self.period.setCurrentText("Custom dates")
+        self.period.blockSignals(False)
+
+    def _span(self) -> tuple[str, str]:
+        return self.start.date().toString("yyyy-MM-dd"), self.end.date().toString("yyyy-MM-dd")
+
+    def _excel_path(self, what: str) -> str | None:
+        s, e = self._span()
+        name = "".join(ch for ch in f"{company_name(self.db)} - {what} {s} to {e}.xlsx" if ch not in '\\/:*?"<>|')
+        path, _ = QFileDialog.getSaveFileName(self, "Export to Excel", name, "Excel workbook (*.xlsx)")
+        return path or None
+
+    def excel_sheets(self, all_reports: bool) -> list[tuple[str, list[Row]]]:
+        s, e = self._span()
+        names = [self.report.currentText()] + ([n for n in REPORTS if n != self.report.currentText()]
+                                               if all_reports else [])
+        sheets = []
+        for n in names:
+            self.an.reset()
+            sheets.append((n, REPORTS[n](self.an, s, e, self.vehicle.currentData())))
+        return sheets
+
+    def write_excel(self, path: str, all_reports: bool) -> str:
+        from ..excel import write_workbook
+        s, e = self._span()
+        return write_workbook(path, self.excel_sheets(all_reports), company_name(self.db), f"{s} to {e}",
+                              self.vehicle.currentText(), self.db.actor())
+
+    def export_excel(self) -> None:
+        self._excel(False)
+
+    def export_excel_pack(self) -> None:
+        self._excel(True)
+
+    def _excel(self, all_reports: bool) -> None:
+        path = self._excel_path("management report" if all_reports else self.report.currentText()[:40])
+        if not path:
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self.write_excel(path, all_reports)
+        except PermissionError:
+            QMessageBox.warning(self, "Export to Excel", "The file is open in Excel. Close it and try again.")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def export_csv(self) -> None:
         if not self.rows:

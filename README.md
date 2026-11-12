@@ -111,7 +111,7 @@ Forgotten admin password: `python -m fleet_manager --reset-password USERNAME` (a
 | **Fuel** | Every fuel fill entered in the office **requires a receipt (POP)** upload. Fills from the app without one are flagged *Missing*. |
 | **Vehicles** | Fleet list with status, live tracking, update log, documents and settings per vehicle. |
 | **Live tracking** | Wialon, Traccar or Samsara (one primary, others optional), synced in the background. |
-| **Reports** | KPI, costing, fuel, mileage, compliance and more; print preview with letterhead, PDF and CSV. |
+| **Reports** | Truck analysis and comparison, monthly trends and monthly summary, **driver behaviour** per trip and per month (overspeeding from GPS, non-compliance, score), KPI, costing, fuel, mileage, compliance and more. Period presets; print with letterhead, PDF, CSV and **Excel with one tab per report** (summary tab and charts). |
 
 ## Database: local or server
 

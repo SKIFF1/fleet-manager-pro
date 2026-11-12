@@ -147,7 +147,10 @@ def r_reminders(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
     return a.reminders()
 
 
+from .analysis import ANALYSIS_REPORTS  # noqa: E402  (analysis needs nothing from this module)
+
 REPORTS: dict[str, ReportFn] = {
+    **ANALYSIS_REPORTS,
     "Vehicle KPI summary": r_kpi,
     "Vehicle KPI matrix (KPI x vehicle)": r_matrix,
     "Costing per vehicle": r_costing,

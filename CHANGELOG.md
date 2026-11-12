@@ -3,6 +3,30 @@
 Fleet Manager Pro, developed by Regards Pvt Ltd (developer: Stanley Mutocho).
 Newest version first. Both apps, Windows and Android, share one version number.
 
+## 2.5.0 (2026-11-12)
+
+Management analysis, driver behaviour and Excel export.
+
+- **Truck analysis**: per truck, loads, tonne-km, load factor, utilisation, fuel and km/L, every expense (fuel,
+  maintenance, driver, tolls, other), fuel share of expenses, revenue, margin, cost per km, and how each truck
+  compares with the fleet average (km/L and cost per km), ranked by margin.
+- **Monthly trend per truck**: the same figures month by month, to see each truck's direction.
+- **Monthly summary**: one row per month for the fleet (or one truck): trips, distance, loads, deliveries and
+  delivered-in-full %, fuel, expenses, revenue, margin, cost per km, overspeed events, non-compliance and the
+  average driver score.
+- **Driver behaviour per trip**: overspeeding from the GPS track against each truck's speed limit (events, top
+  speed, minutes over the limit) plus non-compliance: left without a complete checklist or driver countersign,
+  overload, checklist defects, missing proof of delivery, failed or partial deliveries, mileage variance against
+  GPS, poor fuel economy. Each trip gets a score out of 100 and a rating (Good, Watch, Poor).
+- **Driver behaviour per month**: per driver, trips, distance, overspeed events per 100 km, top speed, issues and
+  average score.
+- **Export to Excel** (Reports): *This report* or *All reports, one tab each*. The workbook opens with a Summary
+  tab (period, headline figures, links to every tab); each tab has headings, number formats, filters and a frozen
+  header row; ratings are coloured; Monthly summary, Truck analysis and Driver behaviour per month include charts.
+- **Period** picker on Reports: Last 30 days, This month, Last month, Last 3, 6 or 12 months, This year, or custom.
+- The demo data now has realistic trip history (times, checklists, GPS speeds and proofs of delivery), so the
+  behaviour and analysis reports show differences between drivers.
+
 ## 2.4.0 (2026-11-12)
 
 Several customers per trip, a one-page trip summary, and no load goes out before the checklist.

@@ -75,6 +75,8 @@ def smoke_test(report: str) -> int:
             lines.append(f"page ok: {title}")
         __import__("psycopg")  # the PostgreSQL driver must be bundled
         lines.append("psycopg ok")
+        __import__("openpyxl")  # Excel export must be bundled too
+        lines.append("openpyxl ok")
         from .android_access import SQL_FILE  # data files the exe needs at run time
         from .ui.whatsnew import CHANGELOG
         for needed in (SQL_FILE, ICON, CHANGELOG):

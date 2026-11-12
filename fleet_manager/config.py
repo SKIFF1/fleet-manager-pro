@@ -3,7 +3,7 @@ import os
 
 # ───────────────────────────── CONFIG ─────────────────────────────
 APP_NAME = "Fleet Manager Pro"
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.5.0"
 APP_DEVELOPER = "Regards Pvt Ltd"
 APP_AUTHOR = "Stanley Mutocho"
 DB_PATH = Path(os.environ.get("FLEET_DB", Path.home() / "fleet_manager.db"))
@@ -53,7 +53,8 @@ TONES = {
     "Open": "blue", "Due soon": "warn", "Not checked": "idle", "N/A": "idle",
     "Retired": "idle", "Offline": "bad", "Disabled": "idle", "No data": "idle",
     "OVERDUE": "bad", "Fail": "bad", "Cancelled": "idle", "Suspended": "bad", "Left": "idle",
-    "Expired": "bad", "CHECK": "bad",
+    "Expired": "bad", "CHECK": "bad", "Good": "ok", "Watch": "warn", "Poor": "bad", "Delivered": "ok",
+    "Partial": "warn", "Failed": "bad",
     "Missing": "bad", "Attached": "ok", "Imported": "ok", "Rejected": "bad", "Pending": "warn",
     "Enabled": "ok", "Primary": "accent", "Admin": "accent", "Controller": "blue", "Inactive": "idle", "Linked": "ok", "Unlinked": "warn", "Error": "bad",
 }
