@@ -3,7 +3,7 @@ import os
 
 # ───────────────────────────── CONFIG ─────────────────────────────
 APP_NAME = "Fleet Manager Pro"
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.7.0"
 APP_DEVELOPER = "Regards Pvt Ltd"
 APP_AUTHOR = "Stanley Mutocho"
 DB_PATH = Path(os.environ.get("FLEET_DB", Path.home() / "fleet_manager.db"))

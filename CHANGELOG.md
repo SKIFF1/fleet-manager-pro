@@ -3,6 +3,27 @@
 Fleet Manager Pro, developed by Regards Pvt Ltd (developer: Stanley Mutocho).
 Newest version first. Both apps, Windows and Android, share one version number.
 
+## 2.7.0 (2026-11-12)
+
+Faster on the cloud database, trip documents in one place, cost per kg.
+
+- **Much faster tab switching** on the cloud database. Pages used to ask the server once per truck (the Dashboard
+  about ten times per truck), and each question is a quarter-second round trip. They now read each table once.
+  Going back to a page you opened in the last 2 minutes is instant when nothing was saved since; F5 / Refresh
+  always reloads.
+- **Trip documents** (Dispatches, select a trip): the waybill, POD, trip sheet, fuel receipts on the way and the
+  truck's and driver's papers in one list. Missing items show in red: no POD on a completed trip, a fuel fill
+  without a receipt, a licence with no file. Save them all to a folder in one go.
+- **Expiring documents now include vehicle licences**, insurance, COF, driving licences and medicals from the
+  truck and driver records, not only uploaded files. Uploading a renewed licence with a later expiry moves the
+  truck's date on. "Expires on" is ticked for document types that expire.
+- **Cost per kg** in the truck analysis, monthly reports, KPI, costing and product/route reports, and on the
+  Android Summary, Trucks and Months reports.
+- **Android: Reports is a tab** at the bottom, like Dispatch and Fleet.
+- **Enable Android access** works again: it failed with "cannot change name of view column" after the planned-km
+  update. It now also sets up the driver app's inbox on Supabase (the "mobile_submissions" import error). Press
+  it once after updating (Settings › Mobile app).
+
 ## 2.6.0 (2026-11-12)
 
 Management on the phone, and a new FMP icon.
