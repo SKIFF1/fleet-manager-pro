@@ -80,6 +80,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var session by mutableStateOf(api.session)
     var tab by mutableStateOf(Tab.Home)
     var settingsOpen by mutableStateOf(false)
+    var reportsOpen by mutableStateOf(false)
     var company by mutableStateOf("")
     var textScale by mutableFloatStateOf(prefs.getFloat("text_scale", 1f))
         private set
@@ -192,6 +193,7 @@ fun FleetApp(model: AppModel) {
                         s == null || !model.api.configured -> LoginScreen(model)
                         !s.isOffice -> WaitingForAccess(model)
                         model.settingsOpen -> SettingsScreen(model)
+                        model.reportsOpen -> ReportsScreen(model)
                         else -> MainShell(model)
                     }
                 }
@@ -229,6 +231,7 @@ private fun MainShell(model: AppModel) {
                         }
                     },
                     actions = {
+                        TextButton(onClick = { model.reportsOpen = true }) { Text("Reports") }
                         IconButton(onClick = { model.settingsOpen = true }) { Icon(Icons.Filled.Settings, "Settings") }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Palette.bg),

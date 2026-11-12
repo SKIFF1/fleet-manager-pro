@@ -7,8 +7,10 @@ Fleet operations for dispatch, vehicles, drivers, compliance, documents and cost
 
 - **Windows app** (PySide6): the full system, on a **local database file** or a shared
   **PostgreSQL / Supabase server**.
-- **Android office app** (Kotlin, Jetpack Compose): dispatches with load lines, Start / Complete trip,
-  tick-box checklists, fuel with receipt photos, documents and the fleet lists, on the same Supabase data.
+- **Android office / management app** (Kotlin, Jetpack Compose): dispatches with load lines, Start / Complete
+  trip, tick-box checklists with the driver's countersign, fuel with receipt photos, documents, **reports** (fleet
+  summary, truck analysis, monthly summary, driver behaviour) and **adding or editing trucks and drivers**, on the
+  same Supabase data.
 - **Driver app import**: trips, fuel receipts and documents sent by drivers through Supabase.
 
 ## Download

@@ -77,9 +77,9 @@ def smoke_test(report: str) -> int:
         lines.append("psycopg ok")
         __import__("openpyxl")  # Excel export must be bundled too
         lines.append("openpyxl ok")
-        from .android_access import SQL_FILE  # data files the exe needs at run time
+        from .android_access import MGMT_SQL_FILE, SQL_FILE  # data files the exe needs at run time
         from .ui.whatsnew import CHANGELOG
-        for needed in (SQL_FILE, ICON, CHANGELOG):
+        for needed in (SQL_FILE, MGMT_SQL_FILE, ICON, CHANGELOG):
             if not needed.is_file():
                 raise FileNotFoundError(f"not bundled: {needed}")
         lines.append("data files ok")
@@ -113,7 +113,9 @@ def main() -> None:
     app.setApplicationName(APP_NAME)
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
-    app.setWindowIcon(QIcon(str(ICON)))
+    # the .ico carries every size drawn sharp (16-256 px) for the taskbar, title bar and Alt+Tab
+    ico = ICON.with_suffix(".ico")
+    app.setWindowIcon(QIcon(str(ico if ico.exists() else ICON)))
     previous_hook = sys.excepthook
 
     def friendly_errors(kind: type, exc: BaseException, tb: object) -> None:

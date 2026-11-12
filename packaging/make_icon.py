@@ -1,15 +1,22 @@
-"""Draw the Fleet Manager Pro icon and write the .ico (Windows) and .png (window / Android) versions.
+"""Draw the Fleet Manager Pro "FMP" icon and write the .ico (Windows), .png (window, login) and Android icons.
 
 Run:  python packaging/make_icon.py
+
+Windows picks a different size for the taskbar (16-48 px), Explorer, the desktop and Start, so the .ico holds
+every standard size, each drawn for its size (letters are made bolder and larger on the small ones).
 """
+import struct
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QGuiApplication, QImage, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QRectF, Qt
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QGuiApplication, QImage, QLinearGradient, QPainter, \
+    QPainterPath
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "fleet_manager" / "assets"
+ICO_SIZES = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)
+TEAL = QColor("#3dd6c6")
 
 
 def draw(size: int) -> QImage:
@@ -17,56 +24,74 @@ def draw(size: int) -> QImage:
     img.fill(Qt.GlobalColor.transparent)
     p = QPainter(img)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    s = size / 256.0
+    p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+    small = size <= 24
+    m = 0 if small else size * 0.03  # small icons use the whole square
+    tile = QRectF(m, m, size - 2 * m, size - 2 * m)
     bg = QLinearGradient(0, 0, size, size)
-    bg.setColorAt(0, QColor("#12324a"))
-    bg.setColorAt(1, QColor("#0a1422"))
+    bg.setColorAt(0, QColor("#14405a"))
+    bg.setColorAt(1, QColor("#081320"))
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QBrush(bg))
-    p.drawRoundedRect(QRectF(8 * s, 8 * s, 240 * s, 240 * s), 52 * s, 52 * s)
-    teal = QColor("#3dd6c6")
-    # truck: cargo box + cab with window
-    body = QPainterPath()
-    body.addRoundedRect(QRectF(40 * s, 82 * s, 108 * s, 78 * s), 10 * s, 10 * s)
-    cab = QPainterPath()
-    cab.moveTo(152 * s, 104 * s)
-    cab.lineTo(190 * s, 104 * s)
-    cab.lineTo(216 * s, 132 * s)
-    cab.lineTo(216 * s, 160 * s)
-    cab.lineTo(152 * s, 160 * s)
-    cab.closeSubpath()
-    p.setBrush(teal)
-    p.drawPath(body)
-    p.drawPath(cab)
-    p.setBrush(QColor("#0d1b2b"))
-    win = QPainterPath()
-    win.moveTo(164 * s, 114 * s)
-    win.lineTo(186 * s, 114 * s)
-    win.lineTo(203 * s, 133 * s)
-    win.lineTo(164 * s, 133 * s)
-    win.closeSubpath()
-    p.drawPath(win)
-    # wheels
-    for cx in (78, 186):
-        p.setBrush(QColor("#0d1b2b"))
-        p.drawEllipse(QPointF(cx * s, 166 * s), 22 * s, 22 * s)
-        p.setBrush(QColor("#e6edf7"))
-        p.drawEllipse(QPointF(cx * s, 166 * s), 10 * s, 10 * s)
-    # speed lines
-    p.setPen(QPen(QColor("#5b9cff"), 9 * s, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-    for y, x0 in ((104, 16), (124, 24)):
-        if size >= 32:
-            p.drawLine(QPointF(x0 * s, y * s), QPointF((x0 + 14) * s, y * s))
+    p.drawRoundedRect(tile, tile.width() * (0.16 if small else 0.22), tile.width() * (0.16 if small else 0.22))
+
+    # "FMP": as wide as the tile allows, heavy weight, slightly condensed so three letters fit at 16 px
+    font = QFont("Segoe UI")
+    font.setWeight(QFont.Weight.Black)
+    font.setStretch(QFont.Stretch.SemiCondensed if small else QFont.Stretch.Unstretched)
+    font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 92 if small else 96)
+    text_w = tile.width() * (0.94 if small else 0.80)
+    font.setPixelSize(100)
+    w100 = QFontMetricsF(font).horizontalAdvance("FMP")
+    font.setPixelSize(max(6, int(100 * text_w / w100)))
+    fm = QFontMetricsF(font)
+    path = QPainterPath()
+    tw = fm.horizontalAdvance("FMP")
+    bar_h = 0 if size < 32 else tile.height() * 0.07
+    gap = 0 if size < 32 else tile.height() * 0.07
+    block = fm.capHeight() + gap + bar_h
+    top = tile.top() + (tile.height() - block) / 2
+    path.addText(tile.left() + (tile.width() - tw) / 2, top + fm.capHeight(), font, "FMP")
+    p.setBrush(QColor("#ffffff"))
+    p.drawPath(path)
+    if bar_h:  # teal accent bar under the letters
+        p.setBrush(TEAL)
+        bw = tw * 0.62
+        p.drawRoundedRect(QRectF(tile.center().x() - bw / 2, top + fm.capHeight() + gap, bw, bar_h), bar_h / 2,
+                          bar_h / 2)
+    elif size >= 20:  # small: teal underline as a thin line
+        p.setBrush(TEAL)
+        p.drawRect(QRectF(tile.left() + size * 0.2, tile.bottom() - size * 0.14, size * 0.6, max(1.0, size * 0.07)))
     p.end()
     return img
+
+
+def png_bytes(img: QImage) -> bytes:
+    data = QByteArray()
+    buf = QBuffer(data)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "PNG")
+    return bytes(data)
+
+
+def write_ico(path: Path, sizes: tuple[int, ...] = ICO_SIZES) -> None:
+    """Multi-size .ico with PNG-compressed images (supported by Windows Vista and later)."""
+    images = [png_bytes(draw(s)) for s in sizes]
+    head = struct.pack("<HHH", 0, 1, len(sizes))
+    offset = 6 + 16 * len(sizes)
+    entries = b""
+    for s, data in zip(sizes, images):
+        entries += struct.pack("<BBBBHHII", s % 256, s % 256, 0, 0, 1, 32, len(data), offset)
+        offset += len(data)
+    path.write_bytes(head + entries + b"".join(images))
 
 
 def main() -> None:
     app = QGuiApplication.instance() or QGuiApplication(sys.argv[:1])  # noqa: F841 - needed for QPainter fonts
     ASSETS.mkdir(parents=True, exist_ok=True)
     draw(512).save(str(ASSETS / "icon.png"))
-    ok = draw(256).save(str(ASSETS / "icon.ico"))  # Qt's ICO writer (qico plugin)
-    print("icon.png and icon.ico written" if ok else "PNG written; ICO writer unavailable")
+    write_ico(ASSETS / "icon.ico")
+    print(f"icon.png and icon.ico ({len(ICO_SIZES)} sizes) written")
     android = ROOT / "android" / "app" / "src" / "main" / "res"
     for folder, px in (("mipmap-mdpi", 48), ("mipmap-hdpi", 72), ("mipmap-xhdpi", 96), ("mipmap-xxhdpi", 144),
                        ("mipmap-xxxhdpi", 192)):

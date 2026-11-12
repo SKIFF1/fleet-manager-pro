@@ -70,8 +70,10 @@ private fun Card(onClick: (() -> Unit)? = null, content: @Composable () -> Unit)
 @Composable
 fun FleetScreen(model: AppModel) {
     var showDrivers by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Int?>(null) }  // record id being edited, -1 = new
     val vehicles = rememberLoad(model, "fleet-vehicles") { model.repo.vehicles() }
     val drivers = rememberLoad(model, "fleet-drivers") { model.repo.drivers() }
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(12.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(!showDrivers, { showDrivers = false }, label = { Text("Vehicles") })
@@ -80,8 +82,8 @@ fun FleetScreen(model: AppModel) {
         ErrorText(vehicles.error ?: drivers.error)
         if (!showDrivers) {
             val rows = vehicles.data ?: run { if (vehicles.loading) Loading(); return@Column }
-            CardGrid(rows, { it.id }, bottomPad = false) { v ->
-                Card {
+            CardGrid(rows, { it.id }) { v ->
+                Card(onClick = { editing = v.id }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(v.reg, fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.weight(1f))
                         StatusChip(v.status)
@@ -98,8 +100,8 @@ fun FleetScreen(model: AppModel) {
             }
         } else {
             val rows = drivers.data ?: run { if (drivers.loading) Loading(); return@Column }
-            CardGrid(rows, { it.id }, bottomPad = false) { d ->
-                Card {
+            CardGrid(rows, { it.id }) { d ->
+                Card(onClick = { editing = d.id }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(d.name, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                         StatusChip(d.status)
@@ -110,6 +112,15 @@ fun FleetScreen(model: AppModel) {
                 }
             }
         }
+    }
+        ExtendedFloatingActionButton(onClick = { editing = -1 }, icon = { Icon(Icons.Filled.Add, null) },
+            text = { Text(if (showDrivers) "Add driver" else "Add truck") },
+            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp))
+    }
+    editing?.let { id ->
+        val close = { editing = null }
+        if (showDrivers) DriverDialog(model, id.takeIf { it > 0 }, close)
+        else VehicleDialog(model, id.takeIf { it > 0 }, close)
     }
 }
 

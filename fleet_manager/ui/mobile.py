@@ -253,8 +253,8 @@ class MobileTab(QWidget):
              "Copy them from Supabase > Project Settings > API, then press Save."),
             (android_access.same_project(self.db, url), "This app uses that Supabase project's database",
              "Settings > Database: paste the Supabase connection string (Connect > Session pooler) and restart."),
-            (ready and "installed" in why, "Android access installed", why if not ready else
-             "Press 'Enable Android access' below."),
+            (ready and why == "Android access is installed.", "Android access installed and up to date",
+             why if not ready or "again" in why else "Press 'Enable Android access' below."),
             (None, "Schema 'fleet' exposed to the phone app",
              "Supabase > Project Settings > Data API > Exposed schemas: add 'fleet' and save."),
             (any(r["role"] in android_access.ROLES for r in rows), "At least one account has office access",

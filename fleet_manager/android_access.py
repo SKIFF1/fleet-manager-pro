@@ -8,6 +8,9 @@ from pathlib import Path
 from .database import Database, Row
 
 SQL_FILE = Path(__file__).resolve().parent / "android_api.sql"
+MGMT_SQL_FILE = Path(__file__).resolve().parent / "android_mgmt.sql"  # reports, add trucks and drivers
+# functions added in later versions: if one is missing, "Enable Android access" must be pressed again
+LATEST = ("fleet.countersign(integer,boolean,text)", "fleet.report(text,text,text,integer)")
 ROLES = ("office", "admin")
 
 
@@ -24,8 +27,11 @@ def status(db: Database) -> tuple[bool, str]:
     if not db.one("SELECT to_regclass('auth.users') IS NOT NULL AS ok")["ok"]:
         return False, "This PostgreSQL server is not a Supabase project (no Supabase Auth)."
     installed = db.one("SELECT to_regprocedure('fleet.save_dispatch(jsonb)') IS NOT NULL AS ok")["ok"]
-    return True, ("Android access is installed." if installed else
-                  "Ready to install. Press 'Enable Android access'.")
+    if not installed:
+        return True, "Ready to install. Press 'Enable Android access'."
+    current = all(db.one(f"SELECT to_regprocedure('{f}') IS NOT NULL AS ok")["ok"] for f in LATEST)
+    return True, ("Android access is installed." if current else
+                  "Out of date for this version: press 'Enable Android access' again to update it.")
 
 
 def install(db: Database) -> None:
@@ -39,6 +45,7 @@ def install(db: Database) -> None:
         "{checklist_count}", str(count))
     with db.transaction():
         db.con.execute(sql)  # one script, no parameters: sent as a single multi-statement batch
+        db.con.execute(MGMT_SQL_FILE.read_text(encoding="utf-8"))
 
 
 def project_ref(url: str) -> str:

@@ -34,6 +34,7 @@ a = Analysis(
     datas=[
         (str(ROOT / "fleet_manager" / "assets"), "fleet_manager/assets"),
         (str(ROOT / "fleet_manager" / "android_api.sql"), "fleet_manager"),
+        (str(ROOT / "fleet_manager" / "android_mgmt.sql"), "fleet_manager"),
         (str(ROOT / "docs"), "docs"),
         (str(ROOT / "CHANGELOG.md"), "."),
         (str(ROOT / "supabase"), "supabase"),

@@ -23,7 +23,9 @@ def run(cmd: list[str], **kw) -> None:
 
 def main() -> None:
     version = re.search(r'APP_VERSION = "([\d.]+)"', (ROOT / "fleet_manager" / "config.py").read_text()).group(1)
-    run([sys.executable, str(ROOT / "packaging" / "make_icon.py")], env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
+    fonts = str(Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts")  # offscreen Qt needs the font folder for "FMP"
+    run([sys.executable, str(ROOT / "packaging" / "make_icon.py")],
+        env=dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QPA_FONTDIR=fonts))
     run([sys.executable, "-m", "PyInstaller", "packaging/FleetManagerPro.spec", "--noconfirm", "--clean",
          "--distpath", "dist", "--workpath", "build"])
     exe = ROOT / "dist" / "FleetManagerPro" / "FleetManagerPro.exe"

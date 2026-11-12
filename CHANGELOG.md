@@ -3,6 +3,22 @@
 Fleet Manager Pro, developed by Regards Pvt Ltd (developer: Stanley Mutocho).
 Newest version first. Both apps, Windows and Android, share one version number.
 
+## 2.6.0 (2026-11-12)
+
+Management on the phone, and a new FMP icon.
+
+- **Reports on the Android app** (Reports button at the top, or on Home): Fleet summary, Truck analysis,
+  Monthly summary, Driver behaviour per driver and per trip, for 30 days, this month, last month, 3 or 6 months
+  or this year. The server works them out with the same rules as the Windows app, so both show the same figures.
+- **Add trucks and drivers on the spot** from the phone (Fleet tab, Add truck / Add driver), and tap a card to
+  edit one. The odometer can only go up; a registration already in the fleet is refused; every change is
+  recorded in the truck's update log with the name of whoever made it.
+- Press **Enable Android access** once after updating (Settings › Mobile app): the setup checklist now says when
+  the phone functions on the server are out of date.
+- **New FMP icon** on the taskbar, title bar, desktop and Start menu shortcuts, installer and the Android
+  launcher. The icon file now holds every size Windows uses (16 to 256 pixels), each drawn sharp; the installer
+  refreshes Windows' icon cache so pinned shortcuts update.
+
 ## 2.5.0 (2026-11-12)
 
 Management analysis, driver behaviour and Excel export.

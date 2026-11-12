@@ -71,6 +71,9 @@ data class Vehicle(
 data class Driver(val id: Int, val name: String, val phone: String, val licenceNo: String, val licenceExpiry: String,
                   val status: String)
 
+/** A report from the server: column names and rows of values (numbers, text or null). */
+data class Report(val columns: List<String>, val rows: List<List<Any?>>)
+
 data class Check(val item: String, val category: String, val status: String, val notes: String,
                  val checkedBy: String, val checkedAt: String)
 
@@ -120,6 +123,25 @@ class Repo(val api: Supabase) {
         Driver(it.int("id"), it.str("name"), it.str("phone"), it.str("licence_no"), it.str("licence_expiry"),
             it.str("status"))
     }
+
+    // ── management: reports and the truck / driver records (every write goes through a server function) ──
+    suspend fun report(name: String, start: String, end: String): Report {
+        val o = JSONObject(api.rpc("report", JSONObject().put("p_name", name).put("p_start", start).put("p_end", end)))
+        val cols = o.getJSONArray("columns").let { a -> (0 until a.length()).map { a.getString(it) } }
+        val rows = o.optJSONArray("rows") ?: JSONArray()
+        return Report(cols, (0 until rows.length()).map { i ->
+            val r = rows.getJSONArray(i)
+            (0 until r.length()).map { j -> if (r.isNull(j)) null else r.get(j) }
+        })
+    }
+
+    /** The full row of one vehicle or driver, for the edit forms. */
+    suspend fun record(table: String, id: Int): JSONObject =
+        api.select(table, "select=*&id=eq.$id").let { if (it.length() > 0) it.getJSONObject(0) else JSONObject() }
+
+    suspend fun saveVehicle(v: JSONObject): Int = api.rpc("save_vehicle", JSONObject().put("p", v)).trim().toInt()
+
+    suspend fun saveDriver(d: JSONObject): Int = api.rpc("save_driver", JSONObject().put("p", d)).trim().toInt()
 
     suspend fun saveDispatch(id: Int?, header: JSONObject, lines: List<Line>): Int {
         val p = JSONObject(header.toString()).put("lines", JSONArray(lines.map { it.normalized().json() }))

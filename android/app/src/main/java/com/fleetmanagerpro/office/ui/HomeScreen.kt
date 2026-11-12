@@ -37,6 +37,7 @@ fun HomeScreen(model: AppModel) {
             Button(onClick = { model.tab = Tab.Dispatches; DispatchNav.newDispatch = true }, Modifier.padding(0.dp)) {
                 Text("+  New dispatch")
             }
+            OutlinedButton(onClick = { model.reportsOpen = true }) { Text("Reports") }
             OutlinedButton(onClick = { model.tab = Tab.Fuel; FuelNav.newFill = true }) { Text("Record a fuel fill") }
             OutlinedButton(onClick = { model.tab = Tab.Documents; DocNav.upload = true }) { Text("Upload a document") }
         }
