@@ -52,6 +52,9 @@ end $$;
 grant usage, select on all sequences in schema fleet to authenticated;
 
 -- ── read models for the app (security_invoker: the caller's row-level security applies) ──
+-- dropped first: "create or replace view" cannot change existing columns, and d.* / f.* pick up new table columns
+drop view if exists fleet.v_dispatches, fleet.v_vehicles, fleet.v_fuel, fleet.v_documents;
+
 create or replace view fleet.v_dispatches with (security_invoker = true) as
   select d.*, v.reg, v.capacity_t, dr.name as driver,
          (select count(*) from fleet.dispatch_lines l where l.dispatch_id = d.id) as line_count,

@@ -1,5 +1,6 @@
 -- Fleet Manager Pro: driver app <-> office import
--- Run once in the Supabase SQL editor (Dashboard > SQL Editor > New query > paste > Run).
+-- Installed by Fleet Manager (Settings > Mobile app > Enable Android access) when it is connected to this
+-- Supabase database; otherwise run it in the Supabase SQL editor (Dashboard > SQL Editor > paste > Run).
 -- Safe to re-run.
 --
 -- Accounts
@@ -33,7 +34,7 @@ create index if not exists mobile_submissions_pending on public.mobile_submissio
 
 create or replace function public.is_office() returns boolean
 language sql stable as $$
-  select coalesce((auth.jwt() -> 'app_metadata' ->> 'role') = 'office', false)
+  select coalesce((auth.jwt() -> 'app_metadata' ->> 'role') in ('office', 'admin'), false)
 $$;
 
 alter table public.mobile_submissions enable row level security;
@@ -57,17 +58,26 @@ create policy "office marks imported" on public.mobile_submissions
 
 -- Private bucket for photos and scans. Drivers upload to a folder named after their user id:
 --   fleet-uploads/<auth.uid()>/<anything>.jpg
-insert into storage.buckets (id, name, public, file_size_limit)
-values ('fleet-uploads', 'fleet-uploads', false, 15728640)
-on conflict (id) do nothing;
+-- (Some projects only let the storage admin change storage policies: then this part only warns, and the bucket
+-- and its two policies can be added under Dashboard > Storage.)
+do $$
+begin
+  insert into storage.buckets (id, name, public, file_size_limit)
+  values ('fleet-uploads', 'fleet-uploads', false, 15728640)
+  on conflict (id) do nothing;
 
-drop policy if exists "drivers upload to own folder" on storage.objects;
-create policy "drivers upload to own folder" on storage.objects
-  for insert to authenticated
-  with check (bucket_id = 'fleet-uploads' and (storage.foldername(name))[1] = auth.uid()::text);
+  drop policy if exists "drivers upload to own folder" on storage.objects;
+  create policy "drivers upload to own folder" on storage.objects
+    for insert to authenticated
+    with check (bucket_id = 'fleet-uploads' and (storage.foldername(name))[1] = auth.uid()::text);
 
-drop policy if exists "drivers read own files, office reads all" on storage.objects;
-create policy "drivers read own files, office reads all" on storage.objects
-  for select to authenticated
-  using (bucket_id = 'fleet-uploads'
-         and ((storage.foldername(name))[1] = auth.uid()::text or public.is_office()));
+  drop policy if exists "drivers read own files, office reads all" on storage.objects;
+  create policy "drivers read own files, office reads all" on storage.objects
+    for select to authenticated
+    using (bucket_id = 'fleet-uploads'
+           and ((storage.foldername(name))[1] = auth.uid()::text or public.is_office()));
+exception when insufficient_privilege then
+  raise warning 'Storage bucket/policies not installed (no permission): %', sqlerrm;
+end $$;
+
+notify pgrst, 'reload schema';  -- let the Data API see the new table straight away

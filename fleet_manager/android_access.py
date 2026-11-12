@@ -9,6 +9,8 @@ from .database import Database, Row
 
 SQL_FILE = Path(__file__).resolve().parent / "android_api.sql"
 MGMT_SQL_FILE = Path(__file__).resolve().parent / "android_mgmt.sql"  # reports, add trucks and drivers
+# driver app inbox (public.mobile_submissions + storage bucket); bundled as supabase/ next to fleet_manager/
+DRIVER_SQL_FILE = Path(__file__).resolve().parent.parent / "supabase" / "mobile_schema.sql"
 # functions added in later versions: if one is missing, "Enable Android access" must be pressed again
 LATEST = ("fleet.countersign(integer,boolean,text)", "fleet.report(text,text,text,integer)")
 ROLES = ("office", "admin")
@@ -29,7 +31,7 @@ def status(db: Database) -> tuple[bool, str]:
     installed = db.one("SELECT to_regprocedure('fleet.save_dispatch(jsonb)') IS NOT NULL AS ok")["ok"]
     if not installed:
         return True, "Ready to install. Press 'Enable Android access'."
-    current = all(db.one(f"SELECT to_regprocedure('{f}') IS NOT NULL AS ok")["ok"] for f in LATEST)
+    current = all(db.one(f"SELECT to_regprocedure('{f}') IS NOT NULL AS ok")["ok"] for f in LATEST) and         db.one("SELECT to_regclass('public.mobile_submissions') IS NOT NULL AS ok")["ok"]
     return True, ("Android access is installed." if current else
                   "Out of date for this version: press 'Enable Android access' again to update it.")
 
@@ -46,6 +48,7 @@ def install(db: Database) -> None:
     with db.transaction():
         db.con.execute(sql)  # one script, no parameters: sent as a single multi-statement batch
         db.con.execute(MGMT_SQL_FILE.read_text(encoding="utf-8"))
+        db.con.execute(DRIVER_SQL_FILE.read_text(encoding="utf-8"))
 
 
 def project_ref(url: str) -> str:
