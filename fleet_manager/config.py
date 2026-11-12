@@ -3,7 +3,7 @@ import os
 
 # ───────────────────────────── CONFIG ─────────────────────────────
 APP_NAME = "Fleet Manager Pro"
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.4.0"
 APP_DEVELOPER = "Regards Pvt Ltd"
 APP_AUTHOR = "Stanley Mutocho"
 DB_PATH = Path(os.environ.get("FLEET_DB", Path.home() / "fleet_manager.db"))
@@ -227,11 +227,21 @@ CREATE TABLE IF NOT EXISTS dispatches (
   tonnage REAL DEFAULT 0, distance_km REAL DEFAULT 0, revenue REAL DEFAULT 0,
   driver_cost REAL DEFAULT 0, toll_cost REAL DEFAULT 0, other_cost REAL DEFAULT 0,
   status TEXT DEFAULT 'Planned', customer TEXT DEFAULT '', notes TEXT DEFAULT '',
-  started_at TEXT, completed_at TEXT, completed_by TEXT DEFAULT '');
+  started_at TEXT, completed_at TEXT, completed_by TEXT DEFAULT '', planned_km REAL);
+CREATE TABLE IF NOT EXISTS customers (
+  id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, contact TEXT DEFAULT '', phone TEXT DEFAULT '',
+  email TEXT DEFAULT '', address TEXT DEFAULT '', notes TEXT DEFAULT '', status TEXT DEFAULT 'Active');
 CREATE TABLE IF NOT EXISTS dispatch_lines (
   id INTEGER PRIMARY KEY, dispatch_id INTEGER NOT NULL REFERENCES dispatches(id) ON DELETE CASCADE,
   line_no INTEGER DEFAULT 1, product TEXT DEFAULT '', description TEXT DEFAULT '', unit TEXT DEFAULT 't',
-  quantity REAL DEFAULT 0, weight_t REAL DEFAULT 0, notes TEXT DEFAULT '');
+  quantity REAL DEFAULT 0, weight_t REAL DEFAULT 0, notes TEXT DEFAULT '', stop_no INTEGER DEFAULT 1,
+  delivered_qty REAL);
+CREATE TABLE IF NOT EXISTS dispatch_stops (
+  id INTEGER PRIMARY KEY, dispatch_id INTEGER NOT NULL REFERENCES dispatches(id) ON DELETE CASCADE,
+  stop_no INTEGER NOT NULL DEFAULT 1, customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+  customer TEXT DEFAULT '', location TEXT DEFAULT '', contact TEXT DEFAULT '', status TEXT DEFAULT 'Pending',
+  arrived_at TEXT, departed_at TEXT, received_by TEXT DEFAULT '', notes TEXT DEFAULT '',
+  UNIQUE(dispatch_id, stop_no));
 CREATE TABLE IF NOT EXISTS fuel_logs (
   id INTEGER PRIMARY KEY, vehicle_id INTEGER NOT NULL REFERENCES vehicles(id), date TEXT NOT NULL,
   litres REAL DEFAULT 0, cost REAL DEFAULT 0, odometer REAL DEFAULT 0, station TEXT DEFAULT '',
@@ -284,4 +294,5 @@ CREATE INDEX IF NOT EXISTS idx_gps ON gps_points(vehicle_id, ts);
 CREATE INDEX IF NOT EXISTS idx_updates ON vehicle_updates(vehicle_id, ts);
 CREATE INDEX IF NOT EXISTS idx_docs ON documents(entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS idx_lines ON dispatch_lines(dispatch_id);
+CREATE INDEX IF NOT EXISTS idx_stops ON dispatch_stops(dispatch_id);
 """

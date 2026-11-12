@@ -207,7 +207,7 @@ private fun DispatchDetail(model: AppModel, id: Int, onBack: (() -> Unit)?, onEd
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (d.status == "Planned") OutlinedButton(onClick = { confirmStart = true }) { Text("▶ Start trip") }
-            if (d.status in listOf("Planned", "In transit")) Button(onClick = { completing = true }) { Text("✓ Complete trip") }
+            if (d.status == "In transit") Button(onClick = { completing = true }) { Text("✓ Complete trip") }
             OutlinedButton(onClick = onChecklist) { Text("Checklist ${d.checksDone}/21") }
             if (d.status != "Completed") OutlinedButton(onClick = onEdit) { Text("Edit") }
         }
@@ -247,7 +247,8 @@ private fun DispatchDetail(model: AppModel, id: Int, onBack: (() -> Unit)?, onEd
             }
         }
     }
-    if (confirmStart) Confirm("Start trip", "Mark this dispatch as in transit now?", "Start trip", onConfirm = {
+    if (confirmStart) Confirm("Start trip", "No load goes out before the checklist: every item OK, no open defect " +
+        "and the driver's countersign (Checklist screen). Start the trip now?", "Start trip", onConfirm = {
         model.run({ model.message("Trip started"); model.changed() }) { model.repo.startTrip(id) }
     }, onDismiss = { confirmStart = false })
     if (completing) state.data?.first?.let { d -> CompleteTripDialog(model, d) { completing = false } }
@@ -445,6 +446,7 @@ private fun ChecklistScreen(model: AppModel, dispatchId: Int, onClose: () -> Uni
     BackHandler(onBack = onClose)
     val state = rememberLoad(model, "checks-$dispatchId") { model.repo.checks(dispatchId) }
     val head = rememberLoad(model, "checks-head-$dispatchId") { model.repo.dispatch(dispatchId) }
+    val signed = rememberLoad(model, "sign-$dispatchId") { model.repo.countersigned(dispatchId) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
@@ -460,6 +462,13 @@ private fun ChecklistScreen(model: AppModel, dispatchId: Int, onClose: () -> Uni
         Text("$done/${checks.size} checked · $fails defect(s) · ticks save immediately in your name",
             color = if (fails > 0) Palette.bad else if (done == checks.size) Palette.ok else Palette.warn,
             modifier = Modifier.padding(horizontal = 16.dp))
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Driver countersign: ${head.data?.driver ?: "the driver"} inspected the vehicle and load and " +
+                "accepts them as recorded", fontSize = 13.sp, modifier = Modifier.weight(1f))
+            androidx.compose.material3.Switch(checked = signed.data == true, onCheckedChange = { on ->
+                model.run({ model.changed() }) { model.repo.countersign(dispatchId, on) }
+            })
+        }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val cols = if (maxWidth >= 900.dp) 2 else 1  // tablets: both lists side by side
             val groups = checks.groupBy { it.category }.toList()

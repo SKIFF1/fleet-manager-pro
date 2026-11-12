@@ -3,6 +3,30 @@
 Fleet Manager Pro, developed by Regards Pvt Ltd (developer: Stanley Mutocho).
 Newest version first. Both apps, Windows and Android, share one version number.
 
+## 2.4.0 (2026-11-12)
+
+Several customers per trip, a one-page trip summary, and no load goes out before the checklist.
+
+- **Delivery stops.** A dispatch can deliver to many customers: the dispatch form has a **Delivery stops** table
+  (customer, location, contact, notes; reorder with Move up / Move down) and every load line is assigned to a stop.
+  The destination defaults to the last stop. The dispatch note shows who each line is delivered to.
+- **Customers** list (Dispatch › Customers) with contact, phone, location, number of deliveries and last delivery.
+  A customer typed in a dispatch is added to the list automatically; picking a known customer fills in the
+  location and contact.
+- **Complete trip** records the outcome per stop: Delivered, Partial or Failed, who received it, and notes.
+- **Trip summary:** select a dispatch and press **Trip summary** to open a one-page PDF with the trip details, key
+  figures (distance, GPS distance and variance, duration, deliveries, load factor, fuel and km/L, revenue,
+  margin, cost per km, tonne-km, checklist, documents), each stop with its load and outcome, costing, defects,
+  compliance issues and documents. Long multi-drop trips switch to a compact layout so every stop still fits.
+- **No load goes out before the checklist.** **Start trip** opens the release window with the vehicle and
+  operational checklists. **Approve and start trip** is only possible when every item is ticked OK, no defect is
+  open, and the driver has countersigned. A trip can no longer be set to In transit from the dispatch form, and
+  Complete trip needs a started trip. The Android office app follows the same rule (re-run **Enable Android
+  access** once to update it). A trip sheet from the driver app for a load that was never released is kept but
+  does not close the dispatch.
+- **View PDF** on Pre-dispatch checks opens the checklist as a PDF.
+- The planned distance is kept when a trip is completed, so summaries compare planned and actual km.
+
 ## 2.3.0 (2026-11-12)
 
 Cleaner design.

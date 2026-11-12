@@ -137,12 +137,13 @@ class Database:
         ),
         "drivers": (("email", "TEXT DEFAULT ''"),),
         "dispatches": (("customer", "TEXT DEFAULT ''"), ("notes", "TEXT DEFAULT ''"), ("started_at", "TEXT"),
-                       ("completed_at", "TEXT"), ("completed_by", "TEXT DEFAULT ''")),
+                       ("completed_at", "TEXT"), ("completed_by", "TEXT DEFAULT ''"), ("planned_km", "REAL")),
         "fuel_logs": (("driver_id", "INTEGER REFERENCES drivers(id)"), ("source", "TEXT DEFAULT 'Office'"),
                       ("external_id", "TEXT")),
         "trip_sheets": (("source", "TEXT DEFAULT 'Office'"), ("external_id", "TEXT")),
         "gps_points": (("source", "TEXT DEFAULT ''"),),
         "documents": (("storage_path", "TEXT"),),
+        "dispatch_lines": (("stop_no", "INTEGER DEFAULT 1"), ("delivered_qty", "REAL")),
         "dispatch_checks": (("category", "TEXT NOT NULL DEFAULT 'Operational'"),),
     }
 
@@ -263,7 +264,8 @@ class Database:
 
 
 # tables in foreign-key order, for copying a database to another server
-COPY_ORDER = ("app_settings", "users", "tracking_providers", "vehicles", "drivers", "dispatches", "dispatch_lines",
+COPY_ORDER = ("app_settings", "users", "tracking_providers", "vehicles", "drivers", "customers", "dispatches",
+              "dispatch_lines", "dispatch_stops",
               "fuel_logs", "service_logs", "gps_points", "tracking_devices", "vehicle_updates", "trip_sheets",
               "trip_activities", "driver_training", "dispatch_checks", "dispatch_handover", "documents",
               "mobile_imports")

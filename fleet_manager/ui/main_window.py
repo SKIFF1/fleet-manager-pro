@@ -13,7 +13,7 @@ from ..auth import authenticate, password_problem, set_password
 from ..connection import open_database
 from ..database import Database, Row
 from ..demo import seed_demo
-from ..records import DRIVER_FIELDS, FUEL_FIELDS, SERVICE_FIELDS
+from ..records import CUSTOMER_FIELDS, DRIVER_FIELDS, FUEL_FIELDS, SERVICE_FIELDS
 from .common import CrudTab, Fld, RecordDialog, button, label
 from .dashboard import DashboardTab
 from .gps import GpsTab
@@ -118,6 +118,13 @@ class MainWindow(QMainWindow):
                                   s.description AS Work, s.cost AS Cost FROM service_logs s
                                   JOIN vehicles v ON v.id = s.vehicle_id ORDER BY s.date DESC""",
                                cb, post_save=self.post_save)
+        self.customers = CrudTab(self.db, "customers", "Customer", CUSTOMER_FIELDS,
+                                 """SELECT c.id, c.name AS Customer, c.contact AS Contact, c.phone AS Phone,
+                                    c.address AS Location,
+                                    (SELECT COUNT(*) FROM dispatch_stops s WHERE s.customer_id=c.id) AS Deliveries,
+                                    (SELECT MAX(d.date) FROM dispatch_stops s JOIN dispatches d ON d.id=s.dispatch_id
+                                      WHERE s.customer_id=c.id) AS "Last delivery", c.status AS Status
+                                    FROM customers c ORDER BY c.name""", cb)
         self.gps = GpsTab(self.db, self.an, cb, self._sync_now)
         self.integrations = TrackingServicesTab(self.db, self.tracking, cb)
         self.trip_sheets = TripSheetTab(self.db, cb)
@@ -138,7 +145,8 @@ class MainWindow(QMainWindow):
             ("Dispatch", [
                 ("Dispatches", "Plan loads, start and complete trips", self.dispatches),
                 ("Trip sheets", "Odometer, fuel and stops per trip", self.trip_sheets),
-                ("Pre-dispatch checks", "Inspection checklists and vehicle handover", self.pre_dispatch)]),
+                ("Pre-dispatch checks", "Inspection checklists and vehicle handover", self.pre_dispatch),
+                ("Customers", "Customers and their delivery locations", self.customers)]),
             ("Fleet", [
                 ("Vehicles", "Every vehicle with its tracking, updates and settings", self.vehicles),
                 ("Live tracking", "Latest positions and route playback", self.gps),

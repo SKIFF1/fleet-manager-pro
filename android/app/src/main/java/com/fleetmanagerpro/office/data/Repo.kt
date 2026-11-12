@@ -155,6 +155,15 @@ class Repo(val api: Supabase) {
         api.rpc("tick_all", JSONObject().put("p_dispatch", dispatchId).put("p_category", category).put("p_at", now()))
     }
 
+    /** Driver's countersign: needed (with every check OK and no open defect) before the trip can start. */
+    suspend fun countersigned(dispatchId: Int): Boolean =
+        api.select("dispatch_handover", "select=acknowledged&dispatch_id=eq.$dispatchId")
+            .map { it.optInt("acknowledged", 0) }.firstOrNull() == 1
+
+    suspend fun countersign(dispatchId: Int, on: Boolean) {
+        api.rpc("countersign", JSONObject().put("p_dispatch", dispatchId).put("p_on", on).put("p_at", now()))
+    }
+
     suspend fun fuel(): List<FuelFill> = api.select("v_fuel", "select=*&order=date.desc,id.desc&limit=300").map {
         FuelFill(it.int("id"), it.str("date"), it.str("reg"), it.str("driver"), it.num("litres"), it.num("cost"),
             it.num("odometer"), it.str("station"), it.str("source"), it.optBoolean("has_pop"))

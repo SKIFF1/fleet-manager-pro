@@ -43,6 +43,11 @@ DRIVER_FIELDS = [
     Fld("phone", "Phone"), Fld("email", "Email (driver app sign-in)"),
     Fld("status", "Status", "choice", ("Active", "Suspended", "Left")),
 ]
+CUSTOMER_FIELDS = [
+    Fld("name", "Customer name", required=True), Fld("contact", "Contact person"), Fld("phone", "Phone"),
+    Fld("email", "Email"), Fld("address", "Delivery address / location"), Fld("notes", "Notes"),
+    Fld("status", "Status", "choice", ("Active", "Inactive")),
+]
 VEH_FK = "SELECT id, reg AS label FROM vehicles ORDER BY reg"
 DRV_FK = "SELECT id, name AS label FROM drivers ORDER BY name"
 FUEL_FIELDS = [Fld("vehicle_id", "Vehicle", "fk", fk=VEH_FK), Fld("driver_id", "Driver", "fk", fk=DRV_FK),

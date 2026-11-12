@@ -85,6 +85,35 @@ def _seed(db: Database) -> None:
     # every dispatch gets a load line; drivers get app emails; most fuel fills get a receipt (POP)
     db.x("""INSERT INTO dispatch_lines (dispatch_id, line_no, product, description, unit, quantity, weight_t)
             SELECT id, 1, product_line, '', 't', tonnage, tonnage FROM dispatches""")
+    # customers, and delivery stops for every dispatch (one in three drops at two customers)
+    customers = [("Fresh Mart Wholesale", "Mutare"), ("Lowveld Traders", "Masvingo"), ("Copper Belt Stores", "Bulawayo"),
+                 ("City Beverages", "Gweru"), ("Victoria Retail Group", "Victoria Falls"), ("Agri Hub Co-op", "Mutare")]
+    cids = [db.x("INSERT INTO customers (name, contact, phone, address) VALUES (?,?,?,?)",
+                 (n, "Receiving clerk", f"+263 77 {300 + i:03d} {1000 + i * 37:04d}", f"{n} depot, {town}"))
+            for i, (n, town) in enumerate(customers)]
+    stops, split = [], []
+    for k, d in enumerate(db.q("SELECT id, destination, tonnage, status FROM dispatches ORDER BY id")):
+        done = d["status"] == "Completed"
+        c1 = k % len(cids)
+        stops.append((d["id"], 1, cids[c1], customers[c1][0], d["destination"], "Delivered" if done else "Pending",
+                      "Receiving clerk" if done else ""))
+        if k % 3 == 0:
+            c2 = (k + 2) % len(cids)
+            stops.append((d["id"], 2, cids[c2], customers[c2][0], f"{d['destination']} industrial area",
+                          ("Partial" if k % 9 == 0 else "Delivered") if done else "Pending", "Stores manager" if done else ""))
+            split.append((d["id"], round(d["tonnage"] * 0.4, 3)))
+    db.many("INSERT INTO dispatch_stops (dispatch_id, stop_no, customer_id, customer, location, status, received_by) "
+            "VALUES (?,?,?,?,?,?,?)", stops)
+    for did, part in split:  # the second customer takes 40% of the load as its own line
+        db.x("UPDATE dispatch_lines SET quantity=quantity-?, weight_t=weight_t-? WHERE dispatch_id=? AND line_no=1",
+             (part, part, did))
+        db.x("""INSERT INTO dispatch_lines (dispatch_id, line_no, product, description, unit, quantity, weight_t, stop_no)
+                SELECT dispatch_id, 2, product, 'Second drop', unit, ?, ?, 2 FROM dispatch_lines
+                WHERE dispatch_id=? AND line_no=1""", (part, part, did))
+    names: dict[int, list[str]] = {}
+    for s in stops:
+        names.setdefault(s[0], []).append(s[3])
+    db.many("UPDATE dispatches SET customer=? WHERE id=?", [(", ".join(v), k) for k, v in names.items()])
     for i, n in enumerate(["tendai", "farai", "blessing", "tatenda"]):
         db.x("UPDATE drivers SET email=? WHERE id=?", (f"{n}@drivers.example.com", dids[i]))
     fills = db.q("SELECT f.id, f.date, f.litres, f.cost, f.station, v.reg FROM fuel_logs f "

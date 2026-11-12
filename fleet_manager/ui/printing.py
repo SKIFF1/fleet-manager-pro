@@ -1,11 +1,14 @@
 """Branded printable documents: company letterhead, report tables, print preview and PDF export."""
 import base64
+import os
+import tempfile
 from datetime import datetime
+from pathlib import Path
 from html import escape
 from typing import Any, Sequence
 
 from PySide6.QtCore import QByteArray, QMarginsF, QUrl
-from PySide6.QtGui import QImage, QPageLayout, QPageSize, QPdfWriter, QTextDocument
+from PySide6.QtGui import QDesktopServices, QImage, QPageLayout, QPageSize, QPdfWriter, QTextDocument
 from PySide6.QtPrintSupport import QPrinter, QPrintPreviewDialog
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
 
@@ -87,6 +90,10 @@ def table_html(headers: Sequence[str], rows: Sequence[Sequence[Any]]) -> str:
 def build_document(db: Database, title: str, body_html: str, subtitle: str = "", font_pt: float = 9) -> QTextDocument:
     doc = QTextDocument()
     doc.setDocumentMargin(0)
+    font = doc.defaultFont()  # tables do not inherit the body's CSS size, so set the base font itself
+    font.setFamily("Segoe UI")
+    font.setPointSizeF(font_pt)
+    doc.setDefaultFont(font)
     img = _logo(db)
     if img is not None:
         doc.addResource(QTextDocument.ResourceType.ImageResource, QUrl("logo://company"), img)
@@ -111,6 +118,36 @@ def print_preview(parent: QWidget, doc: QTextDocument, landscape: bool = False) 
     dlg.resize(1100, 820)
     dlg.paintRequested.connect(lambda p: doc.print_(p))
     dlg.exec()
+
+
+def write_pdf(doc: QTextDocument, path: str, title: str = "", landscape: bool = False) -> str:
+    writer = QPdfWriter(path)
+    writer.setPageLayout(_layout(landscape))
+    writer.setTitle(title or Path(path).stem)
+    writer.setCreator(APP_NAME)
+    doc.print_(writer)
+    del writer  # closes the file
+    return path
+
+
+def view_pdf(parent: QWidget, doc: QTextDocument, name: str, landscape: bool = False) -> str | None:
+    """Write the document to a PDF in the temp folder and open it in the computer's PDF viewer."""
+    folder = Path(tempfile.gettempdir()) / "FleetManagerPro"
+    folder.mkdir(exist_ok=True)
+    path = folder / (name if name.lower().endswith(".pdf") else name + ".pdf")
+    try:
+        write_pdf(doc, str(path), path.stem, landscape)
+    except OSError as exc:  # e.g. the same PDF is still open and locked by the viewer
+        path = folder / f"{path.stem}_{datetime.now():%H%M%S}.pdf"
+        try:
+            write_pdf(doc, str(path), path.stem, landscape)
+        except OSError:
+            QMessageBox.warning(parent, "PDF", f"Could not write the PDF:\n{exc}")
+            return None
+    if os.environ.get("QT_QPA_PLATFORM") != "offscreen":  # tests and build checks never launch a viewer
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            QMessageBox.information(parent, "PDF", f"Saved to:\n{path}\n\nNo PDF viewer is set up on this computer.")
+    return str(path)
 
 
 def save_pdf(parent: QWidget, doc: QTextDocument, suggested: str, landscape: bool = False) -> str | None:

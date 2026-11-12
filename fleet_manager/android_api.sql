@@ -31,7 +31,8 @@ do $$
 declare t text;
 begin
   -- operational data: office accounts can read and write
-  foreach t in array array['vehicles', 'drivers', 'dispatches', 'dispatch_lines', 'fuel_logs', 'service_logs',
+  foreach t in array array['vehicles', 'drivers', 'customers', 'dispatches', 'dispatch_lines', 'dispatch_stops',
+                           'fuel_logs', 'service_logs',
                            'gps_points', 'vehicle_updates', 'trip_sheets', 'trip_activities', 'driver_training',
                            'dispatch_checks', 'dispatch_handover', 'documents'] loop
     execute format('alter table fleet.%I enable row level security', t);
@@ -152,6 +153,12 @@ create or replace function fleet.start_trip(p_id integer, p_at text) returns voi
 declare d fleet.dispatches;
 begin
   perform fleet.require_office();
+  -- no load goes out before both checklists are complete, without open defects, and countersigned by the driver
+  if (select count(*) from fleet.dispatch_checks where dispatch_id = p_id and status in ('Pass', 'N/A')) < 21
+     or exists (select 1 from fleet.dispatch_checks where dispatch_id = p_id and status in ('Fail', 'Not checked'))
+     or not exists (select 1 from fleet.dispatch_handover where dispatch_id = p_id and acknowledged = 1) then
+    raise exception 'Complete the pre-dispatch checklist and get the driver''s countersign before starting the trip';
+  end if;
   update fleet.dispatches set status = 'In transit', started_at = p_at where id = p_id and status = 'Planned'
   returning * into d;
   if d.id is null then raise exception 'Only a planned dispatch can be started'; end if;
@@ -172,10 +179,11 @@ begin
   perform fleet.require_office();
   if p_end < p_start then raise exception 'End odometer cannot be lower than the start odometer'; end if;
   select * into d from fleet.dispatches where id = p_id for update;
-  if d.id is null or d.status not in ('Planned', 'In transit') then
-    raise exception 'Only a planned or in-transit dispatch can be completed';
+  if d.id is null or d.status <> 'In transit' then
+    raise exception 'Only a trip in transit can be completed (start it first)';
   end if;
   update fleet.dispatches set status = 'Completed', completed_at = p_at, completed_by = fleet.actor(),
+         planned_km = coalesce(planned_km, distance_km),
          distance_km = case when km > 0 then km else distance_km end,
          notes = case when coalesce(notes, '') = '' then note else notes || ' | ' || note end
    where id = p_id;
@@ -222,6 +230,24 @@ begin
   perform fleet.ensure_checks(p_dispatch);
   update fleet.dispatch_checks set status = 'Pass', checked_by = fleet.actor(), checked_at = p_at
    where dispatch_id = p_dispatch and category = p_category and status <> 'Fail';  -- never hides a defect
+end $$;
+
+-- driver countersign of the checklist (the driver signs on the office phone or tablet)
+create or replace function fleet.countersign(p_dispatch integer, p_on boolean, p_at text) returns void
+language plpgsql as $$
+declare v_driver text;
+begin
+  perform fleet.require_office();
+  select dr.name into v_driver from fleet.dispatches d join fleet.drivers dr on dr.id = d.driver_id
+   where d.id = p_dispatch;
+  if v_driver is null then raise exception 'Dispatch not found'; end if;
+  insert into fleet.dispatch_handover (dispatch_id, handed_over_by, taken_over_by, inspected_by, acknowledged,
+                                       acknowledged_at, notes)
+  values (p_dispatch, fleet.actor(), v_driver, fleet.actor(), case when p_on then 1 else 0 end,
+          case when p_on then p_at end, '')
+  on conflict (dispatch_id) do update set handed_over_by = excluded.handed_over_by,
+    taken_over_by = excluded.taken_over_by, inspected_by = excluded.inspected_by,
+    acknowledged = excluded.acknowledged, acknowledged_at = excluded.acknowledged_at;
 end $$;
 
 create or replace function fleet.add_document(p jsonb) returns integer language plpgsql as $$
@@ -288,7 +314,8 @@ $$;
 grant execute on function fleet.is_office(), fleet.actor(), fleet.company_name(), fleet.save_dispatch(jsonb),
   fleet.start_trip(integer, text), fleet.complete_trip(integer, text, double precision, double precision,
   double precision, double precision, boolean, text), fleet.ensure_checks(integer),
-  fleet.set_check(integer, text, text, text, text), fleet.tick_all(integer, text, text), fleet.add_document(jsonb),
+  fleet.set_check(integer, text, text, text, text), fleet.tick_all(integer, text, text),
+  fleet.countersign(integer, boolean, text), fleet.add_document(jsonb),
   fleet.add_fuel(jsonb), fleet.document_content(integer), fleet.dashboard(text) to authenticated;
 revoke execute on all functions in schema fleet from anon;
 

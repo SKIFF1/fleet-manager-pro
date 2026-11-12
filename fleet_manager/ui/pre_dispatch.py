@@ -2,15 +2,15 @@ from datetime import datetime
 from html import escape
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QTextDocument
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMessageBox,
-                               QScrollArea, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout,
+                               QLineEdit, QMessageBox, QScrollArea, QVBoxLayout, QWidget)
 
 from ..database import Database, Row
-from .responsive import AdaptiveBox, FlowLayout
-from .common import Fld, RecordDialog, button, label
-from .printing import build_document, print_preview, save_pdf
+from .responsive import AdaptiveBox, FlowLayout, fit_to_screen
+from .common import Fld, RecordDialog, button, label, more_button
+from .printing import build_document, print_preview, save_pdf, view_pdf
 
 VEHICLE_INSPECTION_CHECKS = (
     "Tyres, wheels & spare wheel",
@@ -157,12 +157,14 @@ class PreDispatchTab(QWidget):
         self.summary = label("", "muted")
         self.summary.setTextFormat(Qt.TextFormat.RichText)
         self.summary.setWordWrap(True)
-        bar = FlowLayout()
+        self.bar = QWidget()
+        bar = FlowLayout(self.bar)
+        bar.setContentsMargins(0, 0, 0, 0)
         bar.addWidget(label("Dispatch", "muted"))
         bar.addWidget(self.dispatch, 1)
-        bar.addWidget(button("Print blank form", self.print_blank, "ghost", "Empty checklist to fill in by hand"))
-        bar.addWidget(button("Save PDF", self.export_pdf, "ghost"))
-        bar.addWidget(button("Record handover", self.record_handover))
+        bar.addWidget(more_button([("Save PDF...", self.export_pdf), ("Print blank form", self.print_blank),
+                                   ("Record handover", self.record_handover)]))
+        bar.addWidget(button("View PDF", self.view_form, "ghost", "Open this checklist as a PDF"))
         bar.addWidget(button("Print checklist...", self.print_form, "primary"))
         self.rows: dict[str, CheckRow] = {}
         sections = AdaptiveBox(breakpoint=1150)
@@ -193,7 +195,7 @@ class PreDispatchTab(QWidget):
         scroll.setWidget(body)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addLayout(bar)
+        layout.addWidget(self.bar)
         layout.addWidget(self.summary)
         layout.addWidget(scroll, 1)
         self.refresh()
@@ -410,6 +412,11 @@ class PreDispatchTab(QWidget):
         if form:
             print_preview(self, form[0])
 
+    def view_form(self) -> None:
+        form = self._current_form()
+        if form:
+            view_pdf(self, form[0], form[1])
+
     def print_blank(self) -> None:
         print_preview(self, self._form(None)[0])
 
@@ -417,3 +424,97 @@ class PreDispatchTab(QWidget):
         form = self._current_form()
         if form:
             save_pdf(self, form[0], form[1])
+
+
+def release_state(db: Database, dispatch_id: int) -> tuple[bool, list[str]]:
+    """Can this load go out? Every check OK or N/A, no open defect, and the driver's countersign."""
+    rows = db.q("SELECT status FROM dispatch_checks WHERE dispatch_id=?", (dispatch_id,))
+    total = sum(len(items) for _, items in CHECKLISTS)
+    done = sum(1 for r in rows if r["status"] in ("Pass", "N/A"))
+    fails = sum(1 for r in rows if r["status"] == "Fail")
+    todo = total - done - fails
+    h = db.one("SELECT acknowledged FROM dispatch_handover WHERE dispatch_id=?", (dispatch_id,))
+    missing = []
+    if todo > 0:
+        missing.append(f"{todo} checklist item(s) not ticked")
+    if fails:
+        missing.append(f"{fails} defect(s) to fix and re-check")
+    if not (h and h["acknowledged"]):
+        missing.append("driver countersign")
+    return not missing, missing
+
+
+class ReleaseDialog(QDialog):
+    """Pops up on 'Start trip': both checklists plus the driver's countersign. The trip only starts when complete."""
+
+    def __init__(self, db: Database, dispatch_id: int, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.db, self.dispatch_id = db, dispatch_id
+        d = db.one("""SELECT d.ref, d.origin, d.destination, v.reg, dr.name AS driver FROM dispatches d
+                      JOIN vehicles v ON v.id=d.vehicle_id JOIN drivers dr ON dr.id=d.driver_id WHERE d.id=?""",
+                   (dispatch_id,))
+        self.driver = d["driver"]
+        self.setWindowTitle(f"Release load {d['ref']}")
+        fit_to_screen(self, 1250, 900)
+        self.checks = PreDispatchTab(db)
+        self.checks.show_dispatch(dispatch_id)
+        self.checks.bar.hide()
+        self.checks.summary.hide()
+        h = db.one("SELECT * FROM dispatch_handover WHERE dispatch_id=?", (dispatch_id,))
+        self.sign = QCheckBox(f"Driver countersign: I, {self.driver}, inspected this vehicle and load with the "
+                              "controller and accept it in the condition recorded above.")
+        self.sign.setChecked(bool(h and h["acknowledged"]))
+        self.sign.toggled.connect(self._countersign)
+        self.state = label("", "muted")
+        self.state.setTextFormat(Qt.TextFormat.RichText)
+        self.state.setWordWrap(True)
+        sign = QFrame()
+        sign.setObjectName("panel")
+        sl = QVBoxLayout(sign)
+        sl.setContentsMargins(16, 12, 16, 12)
+        sl.addWidget(label("Release and countersign", "sectionTitle"))
+        sl.addWidget(label(f"Released by {db.actor()} (signed in). The driver signs in person: hand them the keyboard "
+                           "or use the driver app.", "muted"))
+        sl.addWidget(self.sign)
+        sl.addWidget(self.state)
+        box = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        box.button(QDialogButtonBox.StandardButton.Cancel).setText("Save and close")
+        self.go = box.addButton("Approve and start trip", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.go.setProperty("variant", "primary")
+        box.accepted.connect(self._approve)
+        box.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 12)
+        lay.addWidget(label(f"Release {d['ref']}  ·  {d['reg']}  ·  {self.driver}  ·  {d['origin']} to "
+                            f"{d['destination']}", "pageTitle"))
+        lay.addWidget(label("No load goes out before the checklist: tick every item, fix any defect, then the driver "
+                            "countersigns.", "muted"))
+        lay.addWidget(self.checks, 1)
+        lay.addWidget(sign)
+        lay.addWidget(box)
+        self.timer = QTimer(self)  # ticks save as they are made; re-evaluate the release state continuously
+        self.timer.timeout.connect(self._update)
+        self.timer.start(400)
+        self._update()
+
+    def _countersign(self, on: bool) -> None:
+        now = datetime.now().isoformat(timespec="seconds")
+        me = self.db.actor()
+        self.db.x("""INSERT INTO dispatch_handover (dispatch_id, handed_over_by, taken_over_by, inspected_by,
+                     acknowledged, acknowledged_at, notes) VALUES (?,?,?,?,?,?,'')
+                     ON CONFLICT(dispatch_id) DO UPDATE SET handed_over_by=excluded.handed_over_by,
+                       taken_over_by=excluded.taken_over_by, inspected_by=excluded.inspected_by,
+                       acknowledged=excluded.acknowledged, acknowledged_at=excluded.acknowledged_at""",
+                  (self.dispatch_id, me, self.driver, me, int(on), now if on else None))
+        self._update()
+
+    def _update(self) -> None:
+        ok, missing = release_state(self.db, self.dispatch_id)
+        self.go.setEnabled(ok)
+        self.state.setText("<span style='color:#4ade80; font-weight:600'>Ready to release.</span>" if ok else
+                           "<span style='color:#fbbf24; font-weight:600'>Still needed: " + ", ".join(missing) + "</span>")
+
+    def _approve(self) -> None:
+        if release_state(self.db, self.dispatch_id)[0]:
+            self.timer.stop()
+            self.accept()

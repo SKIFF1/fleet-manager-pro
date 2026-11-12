@@ -224,11 +224,14 @@ def _trip(db: Database, row: Row, p: Row, veh: Row, drv: Row, by: str, sub: Subm
         db.exec("UPDATE vehicles SET odometer = CASE WHEN ? > odometer THEN ? ELSE odometer END WHERE id=?",
                 (end, end, veh["id"]))
     extra = ""
-    if disp and p.get("completed") and disp["status"] in ("Planned", "In transit"):
+    if disp and p.get("completed") and disp["status"] == "In transit":
         db.exec("""UPDATE dispatches SET status='Completed', completed_at=?, completed_by=?,
-                   distance_km = CASE WHEN ? > 0 THEN ? ELSE distance_km END WHERE id=?""",
+                   planned_km = COALESCE(planned_km, distance_km), distance_km = CASE WHEN ? > 0 THEN ? ELSE distance_km END WHERE id=?""",
                 (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), f"{by} (mobile)", end - start, end - start, disp["id"]))
         extra = f", {disp['ref']} completed"
+    elif disp and p.get("completed") and disp["status"] == "Planned":
+        # the load was never released (no checklist / countersign): keep the trip sheet, flag it, do not close
+        extra = f", {disp['ref']} NOT released - check before closing"
     n = _store_files(db, sub, "trip", tid, "Trip sheet", by, ext, disp and disp["id"])
     db.log_update(veh["id"], "Note", f"Trip sheet from driver app ({by}): {end - start:,.0f} km{extra}", f"{by} (mobile)")
     return f"trip sheet {day}{extra}, {n} file(s)"
