@@ -308,8 +308,19 @@ create or replace function fleet.dashboard(p_today text) returns jsonb language 
     'completed_today', (select count(*) from fleet.dispatches where status = 'Completed' and left(completed_at, 10) = p_today),
     'tonnes_open', (select coalesce(sum(tonnage), 0) from fleet.dispatches where status in ('Planned', 'In transit')),
     'fuel_without_pop', (select count(*) from fleet.v_fuel where not has_pop),
-    'docs_expiring', (select count(*) from fleet.documents where expiry_date is not null
-                      and expiry_date <= to_char(p_today::date + 30, 'YYYY-MM-DD')),
+    -- uploaded documents plus licence / insurance / COF / medical dates on truck and driver records,
+    -- one per owner and type (latest date wins, as on Windows)
+    'docs_expiring', (select count(*) from (
+        select max(x) as x from (
+          select 'vehicle' as et, id as eid, 'Vehicle licence' as t, licence_expiry as x
+            from fleet.vehicles where status <> 'Retired'
+          union all select 'vehicle', id, 'Insurance', insurance_expiry from fleet.vehicles where status <> 'Retired'
+          union all select 'vehicle', id, 'Certificate of fitness', cof_expiry from fleet.vehicles where status <> 'Retired'
+          union all select 'driver', id, 'Driver licence', licence_expiry from fleet.drivers where status = 'Active'
+          union all select 'driver', id, 'Medical certificate', medical_expiry from fleet.drivers where status = 'Active'
+          union all select entity_type, coalesce(entity_id, -id), doc_type, expiry_date from fleet.documents
+        ) e where coalesce(x, '') <> '' group by et, eid, t) q
+      where x <= to_char(p_today::date + 30, 'YYYY-MM-DD')),
     'checks_incomplete', (select count(*) from fleet.v_dispatches where status = 'Planned' and checks_done < {checklist_count})
   ) end
 $$;

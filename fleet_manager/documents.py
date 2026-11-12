@@ -1,6 +1,6 @@
 """Document store: files kept inside the database so they travel with it (local file or server)."""
 import mimetypes
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from .config import DOC_ENTITIES, MAX_UPLOAD_MB
@@ -10,8 +10,65 @@ LIST_COLUMNS = ("id, title, doc_type, entity_type, entity_id, filename, mime, si
                 "uploaded_by, uploaded_at, source")
 
 
+# expiry dates also kept on the truck / driver record: (owner, record column) -> document type
+RECORD_DOCS = {("vehicle", "licence_expiry"): "Vehicle licence", ("vehicle", "insurance_expiry"): "Insurance",
+               ("vehicle", "cof_expiry"): "Certificate of fitness",
+               ("driver", "licence_expiry"): "Driver licence", ("driver", "medical_expiry"): "Medical certificate"}
+# document types that normally carry an expiry date (the upload dialog ticks "Expires on" for these)
+EXPIRING_TYPES = {*RECORD_DOCS.values(), "ID / passport", "Training certificate", "Credentials / permit"}
+
+
 class DocumentError(Exception):
     pass
+
+
+def sync_record_expiry(db: Database, doc_type: str, entity_type: str, entity_id: int | None,
+                       expiry_date: str | None) -> None:
+    """A renewed licence / insurance / COF uploaded with a later expiry moves the truck's or driver's date on."""
+    if not expiry_date or entity_id is None:
+        return
+    for (kind, col), t in RECORD_DOCS.items():
+        if kind == entity_type and t == doc_type:
+            table = "vehicles" if kind == "vehicle" else "drivers"
+            db.x(f"UPDATE {table} SET {col}=? WHERE id=? AND ({col} IS NULL OR {col}='' OR {col} < ?)",
+                 (expiry_date, entity_id, expiry_date))
+
+
+def expiries(db: Database, within_days: int | None = None) -> list[Row]:
+    """Everything with an expiry date: uploaded documents plus the licence / insurance / COF / medical dates on
+    truck and driver records. One row per owner and document type (the latest date wins, so an old scan does not
+    flag a licence that was renewed). Keys: entity_type, entity_id, owner, doc_type, expiry_date, doc_id."""
+    best: dict[tuple, Row] = {}
+
+    def put(r: Row) -> None:
+        if not r["expiry_date"]:
+            return
+        key = (r["entity_type"], r["entity_id"], r["doc_type"]) if r["entity_id"] is not None else ("doc", r["doc_id"])
+        cur = best.get(key)
+        if cur is None or r["expiry_date"] > cur["expiry_date"] or (
+                r["expiry_date"] == cur["expiry_date"] and r["doc_id"] and not cur["doc_id"]):
+            best[key] = r
+
+    for (kind, col), t in RECORD_DOCS.items():
+        sql = (f"SELECT id, reg AS n, {col} AS x FROM vehicles WHERE status != 'Retired'" if kind == "vehicle" else
+               f"SELECT id, name AS n, {col} AS x FROM drivers WHERE status = 'Active'")
+        for r in db.q(sql):
+            put({"entity_type": kind, "entity_id": r["id"], "owner": f"{DOC_ENTITIES[kind]}: {r['n']}",
+                 "doc_type": t, "expiry_date": r["x"] or None, "doc_id": None})
+    for d in db.q("""SELECT d.id, d.doc_type, d.entity_type, d.entity_id, d.expiry_date,
+                            COALESCE(v.reg, dr.name) AS n FROM documents d
+                     LEFT JOIN vehicles v ON d.entity_type='vehicle' AND v.id=d.entity_id
+                     LEFT JOIN drivers dr ON d.entity_type='driver' AND dr.id=d.entity_id
+                     WHERE d.expiry_date IS NOT NULL AND d.expiry_date != ''"""):
+        owner = (f"{DOC_ENTITIES[d['entity_type']]}: {d['n']}" if d["n"] else
+                 owner_label(db, d["entity_type"], d["entity_id"]))
+        put({"entity_type": d["entity_type"], "entity_id": d["entity_id"], "owner": owner, "doc_type": d["doc_type"],
+             "expiry_date": d["expiry_date"], "doc_id": d["id"]})
+    rows = sorted(best.values(), key=lambda r: r["expiry_date"])
+    if within_days is not None:
+        horizon = (date.today() + timedelta(days=within_days)).isoformat()
+        rows = [r for r in rows if r["expiry_date"] <= horizon]
+    return rows
 
 
 def add_bytes(db: Database, data: bytes, filename: str, doc_type: str, entity_type: str = "general",
@@ -22,6 +79,7 @@ def add_bytes(db: Database, data: bytes, filename: str, doc_type: str, entity_ty
     if entity_type not in DOC_ENTITIES:
         raise DocumentError(f"Unknown document owner '{entity_type}'.")
     mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    sync_record_expiry(db, doc_type, entity_type, entity_id, expiry_date)
     return db.x(
         """INSERT INTO documents (title, doc_type, entity_type, entity_id, filename, mime, size_bytes, expiry_date,
                                   notes, uploaded_by, uploaded_at, source, external_id, content)

@@ -10,7 +10,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialog, QDialog
 
 from ..config import DOC_ENTITIES, DOC_TYPES, DOC_WARN_DAYS
 from ..database import Database, Row
-from ..documents import DocumentError, add_file, content, for_entity, human_size, owner_label
+from ..documents import (EXPIRING_TYPES, DocumentError, add_file, content, expiries, for_entity, human_size,
+                         owner_label, sync_record_expiry)
 from .responsive import FlowLayout, ResponsiveGrid, fit_to_screen
 from .common import StatCard, button, fill_table, label, make_table, more_button
 
@@ -23,6 +24,15 @@ OWNER_SQL = {
     "trip": """SELECT t.id, v.reg || '  ' || t.date AS label FROM trip_sheets t
                JOIN vehicles v ON v.id=t.vehicle_id ORDER BY t.date DESC, t.id DESC""",
 }
+# owner names in the same query (one round trip, not one per row: matters on the cloud database)
+OWNER_JOINS = """LEFT JOIN drivers o_dr ON d.entity_type='driver' AND o_dr.id=d.entity_id
+                 LEFT JOIN vehicles o_v ON d.entity_type='vehicle' AND o_v.id=d.entity_id
+                 LEFT JOIN dispatches o_ds ON d.entity_type='dispatch' AND o_ds.id=d.entity_id
+                 LEFT JOIN fuel_logs o_f ON d.entity_type='fuel' AND o_f.id=d.entity_id
+                 LEFT JOIN vehicles o_fv ON o_fv.id=o_f.vehicle_id
+                 LEFT JOIN trip_sheets o_t ON d.entity_type='trip' AND o_t.id=d.entity_id
+                 LEFT JOIN vehicles o_tv ON o_tv.id=o_t.vehicle_id"""
+OWNER_NAME_SQL = ("COALESCE(o_dr.name, o_v.reg, o_ds.ref, o_fv.reg || ' ' || o_f.date, o_tv.reg || ' ' || o_t.date)")
 FILE_FILTER = "Documents & images (*.pdf *.jpg *.jpeg *.png *.heic *.webp *.doc *.docx *.xls *.xlsx *.txt);;All files (*)"
 
 
@@ -80,6 +90,8 @@ class UploadDialog(QDialog):
         self.expiry.setDisplayFormat("yyyy-MM-dd")
         self.expiry.setEnabled(False)
         self.has_expiry.toggled.connect(self.expiry.setEnabled)
+        self.has_expiry.setChecked(self.doc_type.currentText() in EXPIRING_TYPES)
+        self.doc_type.currentTextChanged.connect(lambda t: self.has_expiry.setChecked(t in EXPIRING_TYPES))
         exp_row = QHBoxLayout()
         exp_row.addWidget(self.has_expiry)
         exp_row.addWidget(self.expiry, 1)
@@ -323,28 +335,47 @@ class DocumentsTab(QWidget):
         lay.addWidget(self.table, 1)
 
     def refresh(self) -> None:
-        today = date.today()
-        soon = (today + timedelta(days=DOC_WARN_DAYS)).isoformat()
+        today = date.today().isoformat()
+        soon = (date.today() + timedelta(days=DOC_WARN_DAYS)).isoformat()
         t, o = self.type_filter.currentText(), self.owner_filter.currentData()
         rows = self.db.q(
-            """SELECT id, title, doc_type, entity_type, entity_id, filename, size_bytes, expiry_date, uploaded_by,
-                      uploaded_at, source FROM documents
-               WHERE (?='All types' OR doc_type=?) AND (? IS NULL OR entity_type=?)
-                 AND (?=0 OR (expiry_date IS NOT NULL AND expiry_date <= ?))
-               ORDER BY uploaded_at DESC, id DESC""",
-            (t, t, o, o, int(self.expiring.isChecked()), soon))
+            f"""SELECT d.id, d.title, d.doc_type, d.entity_type, d.entity_id, d.filename, d.size_bytes, d.expiry_date,
+                       d.uploaded_by, d.uploaded_at, d.source, {OWNER_NAME_SQL} AS owner_name
+                FROM documents d {OWNER_JOINS}
+                WHERE (?='All types' OR d.doc_type=?) AND (? IS NULL OR d.entity_type=?)
+                ORDER BY d.uploaded_at DESC, d.id DESC""",
+            (t, t, o, o))
+        exp = expiries(self.db)
+        due = [e for e in exp if e["expiry_date"] <= soon]
+        if self.expiring.isChecked():
+            keep = {e["doc_id"] for e in due if e["doc_id"]}
+            rows = [d for d in rows if d["id"] in keep]
+            # dates on truck / driver records with no newer uploaded file
+            rows += [{"id": "", "title": "(no file uploaded)", "doc_type": e["doc_type"], "owner": e["owner"],
+                      "expiry_date": e["expiry_date"], "filename": "", "size_bytes": None, "uploaded_by": "",
+                      "uploaded_at": "", "source": "Truck / driver record"}
+                     for e in due if not e["doc_id"] and t in ("All types", e["doc_type"])
+                     and o in (None, e["entity_type"])]
+
+        def owner(d: Row) -> str:
+            if "owner" in d:
+                return d["owner"]
+            if d["entity_id"] is None:
+                return DOC_ENTITIES.get(d["entity_type"], "Company")
+            name = d["owner_name"] or f"#{d['entity_id']} (deleted)"
+            return f"{DOC_ENTITIES.get(d['entity_type'], d['entity_type'])}: {name}"
 
         def expiry(d: Row) -> str:
             if not d["expiry_date"]:
                 return ""
-            return d["expiry_date"] + ("  (expired)" if d["expiry_date"] < today.isoformat() else
+            return d["expiry_date"] + ("  (expired)" if d["expiry_date"] < today else
                                        "  (soon)" if d["expiry_date"] <= soon else "")
 
         fill_table(self.table, ["id", "Title", "Type", "Belongs to", "Expiry", "File", "Size", "Uploaded by",
                                 "Uploaded", "Source"],
-                   [[d["id"], d["title"], d["doc_type"], owner_label(self.db, d["entity_type"], d["entity_id"]),
-                     expiry(d), d["filename"], human_size(d["size_bytes"]), d["uploaded_by"], d["uploaded_at"],
-                     d["source"]] for d in rows])
+                   [[d["id"], d["title"], d["doc_type"], owner(d), expiry(d), d["filename"],
+                     human_size(d["size_bytes"]) if d["size_bytes"] is not None else "", d["uploaded_by"],
+                     d["uploaded_at"], d["source"]] for d in rows])
         self.table.setColumnHidden(0, True)
         for r in range(self.table.rowCount()):
             it = self.table.item(r, 4)
@@ -354,16 +385,14 @@ class DocumentsTab(QWidget):
                 it.setForeground(Qt.GlobalColor.yellow)
         stats = self.db.one(
             """SELECT COUNT(*) AS n,
-                      SUM(CASE WHEN expiry_date >= ? AND expiry_date <= ? THEN 1 ELSE 0 END) AS soon,
-                      SUM(CASE WHEN expiry_date < ? THEN 1 ELSE 0 END) AS expired FROM documents""",
-            (today.isoformat(), soon, today.isoformat())) or {}
-        missing = self.db.one(
-            """SELECT COUNT(*) AS n FROM fuel_logs f WHERE NOT EXISTS (SELECT 1 FROM documents d
-               WHERE d.entity_type='fuel' AND d.entity_id=f.id AND d.doc_type='Fuel receipt (POP)')""")["n"]
+                      (SELECT COUNT(*) FROM fuel_logs f WHERE NOT EXISTS (SELECT 1 FROM documents d
+                         WHERE d.entity_type='fuel' AND d.entity_id=f.id AND d.doc_type='Fuel receipt (POP)')) AS missing
+               FROM documents""") or {}
         self.cards["Documents"].set(str(stats.get("n") or 0), "stored in the database")
-        self.cards["Expiring soon"].set(str(int(stats.get("soon") or 0)), f"within {DOC_WARN_DAYS} days")
-        self.cards["Expired"].set(str(int(stats.get("expired") or 0)), "renew and re-upload")
-        self.cards["Fuel fills without POP"].set(str(missing), "proof of payment missing")
+        self.cards["Expiring soon"].set(str(sum(1 for e in due if e["expiry_date"] >= today)),
+                                        f"within {DOC_WARN_DAYS} days, incl. truck & driver records")
+        self.cards["Expired"].set(str(sum(1 for e in due if e["expiry_date"] < today)), "renew and re-upload")
+        self.cards["Fuel fills without POP"].set(str(stats.get("missing") or 0), "proof of payment missing")
         self._filter(self.search.text())
 
     def _filter(self, text: str) -> None:
@@ -381,7 +410,12 @@ class DocumentsTab(QWidget):
         if not sel:
             QMessageBox.information(self, "Documents", "Select a document first.")
             return None
-        return int(self.table.item(sel[0].row(), 0).text())
+        text = self.table.item(sel[0].row(), 0).text()
+        if not text:
+            QMessageBox.information(self, "Documents", "This expiry date is on the truck or driver record and no file "
+                                                       "has been uploaded for it. Use '+ Upload document' to add the scan.")
+            return None
+        return int(text)
 
     def add(self) -> None:
         if upload(self, self.db):
@@ -408,8 +442,8 @@ class DocumentsTab(QWidget):
         dlg.path.setEnabled(False)
         dlg.title.setText(d["title"])
         dlg.notes.setText(d["notes"] or "")
+        dlg.has_expiry.setChecked(bool(d["expiry_date"]))
         if d["expiry_date"]:
-            dlg.has_expiry.setChecked(True)
             dlg.expiry.setDate(QDate.fromString(d["expiry_date"], "yyyy-MM-dd"))
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
@@ -417,6 +451,7 @@ class DocumentsTab(QWidget):
         self.db.x("UPDATE documents SET title=?, doc_type=?, entity_type=?, entity_id=?, expiry_date=?, notes=? "
                   "WHERE id=?", (v["title"], v["doc_type"], v["entity_type"], v["entity_id"], v["expiry_date"],
                                  v["notes"], did))
+        sync_record_expiry(self.db, v["doc_type"], v["entity_type"], v["entity_id"], v["expiry_date"])
         self.refresh()
 
     def delete(self) -> None:
