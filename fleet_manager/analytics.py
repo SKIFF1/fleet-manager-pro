@@ -9,7 +9,11 @@ from .documents import owner_label
 
 # ───────────────────────────── analytics ─────────────────────────────
 class Analytics:
-    """KPIs, costing, compliance checks and reminders."""
+    """KPIs, costing, compliance checks and reminders.
+
+    Tables are read once per refresh and grouped in Python rather than queried per truck: on the cloud database
+    every query is a network round trip (~0.25 s), so per-truck queries made pages take a minute with a real fleet.
+    """
 
     def __init__(self, db: Database) -> None:
         self.db = db
@@ -18,23 +22,36 @@ class Analytics:
     def reset(self) -> None:
         self._memo.clear()
 
-    def _veh(self, vid: int) -> Row | None:
-        k = ("veh", vid)
+    def _cached(self, key: str, load: Any) -> Any:
+        k = (key, 0)
         if k not in self._memo:
-            self._memo[k] = self.db.one("SELECT * FROM vehicles WHERE id=?", (vid,))
+            self._memo[k] = load()
         return self._memo[k]
 
+    def _by_id(self, table: str) -> dict[int, Row]:
+        return self._cached(f"all_{table}", lambda: {r["id"]: r for r in self.db.q(f"SELECT * FROM {table}")})
+
+    def _veh(self, vid: int) -> Row | None:
+        return self._by_id("vehicles").get(vid)
+
     def _drv(self, did: int) -> Row | None:
-        k = ("drv", did)
-        if k not in self._memo:
-            self._memo[k] = self.db.one("SELECT * FROM drivers WHERE id=?", (did,))
-        return self._memo[k]
+        return self._by_id("drivers").get(did)
+
+    def _grouped(self, key: str, sql: str, params: tuple = ()) -> dict[Any, list[Row]]:
+        """Rows of one query grouped by the column named "_k"."""
+        def load() -> dict[Any, list[Row]]:
+            out: dict[Any, list[Row]] = {}
+            for r in self.db.q(sql, params):
+                out.setdefault(r["_k"], []).append(r)
+            return out
+        return self._cached(key, load)
 
     def fuel_stats(self, vid: int) -> tuple[float, float]:
         """(km per litre, price per litre) derived from the fuel log (full-tank method)."""
         k = ("fuel", vid)
         if k not in self._memo:
-            rows = self.db.q("SELECT odometer, litres, cost FROM fuel_logs WHERE vehicle_id=? ORDER BY odometer", (vid,))
+            rows = self._grouped("fuel_all", "SELECT vehicle_id AS _k, odometer, litres, cost FROM fuel_logs "
+                                             "ORDER BY vehicle_id, odometer").get(vid, [])
             price = div(sum(r["cost"] for r in rows), sum(r["litres"] for r in rows))
             kmpl = 0.0
             if len(rows) >= 2:
@@ -45,7 +62,7 @@ class Analytics:
     def fleet_kmpl(self) -> float:
         k = ("fleet", 0)
         if k not in self._memo:
-            vals = [self.fuel_stats(v["id"])[0] for v in self.db.q("SELECT id FROM vehicles")]
+            vals = [self.fuel_stats(i)[0] for i in self._by_id("vehicles")]
             vals = [x for x in vals if x > 0]
             self._memo[k] = sum(vals) / len(vals) if vals else 0.0
         return self._memo[k]
@@ -53,20 +70,29 @@ class Analytics:
     def maint_per_km(self, vid: int) -> float:
         k = ("maint", vid)
         if k not in self._memo:
-            cost = self.db.q("SELECT COALESCE(SUM(cost),0) c FROM service_logs WHERE vehicle_id=?", (vid,))[0]["c"]
-            km = self.db.q("SELECT COALESCE(SUM(distance_km),0) k FROM dispatches WHERE vehicle_id=? AND status!='Cancelled'", (vid,))[0]["k"]
+            cost = self._grouped("maint_cost", "SELECT vehicle_id AS _k, COALESCE(SUM(cost),0) AS c FROM service_logs "
+                                               "GROUP BY vehicle_id").get(vid, [{"c": 0.0}])[0]["c"]
+            km = self._grouped("disp_km", "SELECT vehicle_id AS _k, COALESCE(SUM(distance_km),0) AS k FROM dispatches "
+                                          "WHERE status!='Cancelled' GROUP BY vehicle_id").get(vid, [{"k": 0.0}])[0]["k"]
             self._memo[k] = div(cost, km)
         return self._memo[k]
 
     def gps_km(self, vid: int, start: str, end: str) -> float:
+        a, b = f"{start} 00:00:00", f"{end} 23:59:59"
+        tracked = self._grouped(f"gps_has_{a}_{b}", "SELECT vehicle_id AS _k, COUNT(*) AS n FROM gps_points "
+                                                    "WHERE ts BETWEEN ? AND ? GROUP BY vehicle_id", (a, b))
+        if vid not in tracked:  # no points: skip the per-truck query (every truck until a tracker is connected)
+            return 0.0
         pts = self.db.q("SELECT lat, lon FROM gps_points WHERE vehicle_id=? AND ts BETWEEN ? AND ? ORDER BY ts",
                         (vid, f"{start} 00:00:00", f"{end} 23:59:59"))
         return sum(haversine_km((a["lat"], a["lon"]), (b["lat"], b["lon"])) for a, b in zip(pts, pts[1:]))
 
     def tracking(self, v: Row) -> Row:
         """Live tracking summary for one vehicle row: status, last fix and 24h telemetry."""
-        last = self.db.one("SELECT ts, lat, lon, speed, source FROM gps_points WHERE vehicle_id=? ORDER BY ts DESC LIMIT 1",
-                           (v["id"],))
+        last = self._grouped("last_fix", """SELECT g.vehicle_id AS _k, g.ts, g.lat, g.lon, g.speed, g.source
+                                             FROM gps_points g JOIN (SELECT vehicle_id, MAX(ts) AS ts FROM gps_points
+                                                                     GROUP BY vehicle_id) m
+                                               ON m.vehicle_id = g.vehicle_id AND m.ts = g.ts""").get(v["id"], [None])[0]
         out: Row = {"status": "No data", "last_fix": "", "lat": None, "lon": None, "speed": 0.0, "age": "", "source": "",
                     "km_24h": 0.0, "max_24h": 0.0, "avg_24h": 0.0, "speeding_24h": 0, "points_24h": 0}
         if not v.get("tracking_enabled", 1):
@@ -194,10 +220,8 @@ class Analytics:
                 exp = parse_date(dr[key])
                 if exp:
                     add(by_days((exp - today).days, DOC_WARN_DAYS), dr["name"], f"{label} expiry", exp.isoformat())
-            for tr in self.db.q(
-                "SELECT * FROM driver_training WHERE driver_id=? AND (status IS NULL OR status!='Expired') ORDER BY next_due_date",
-                (dr["id"],),
-            ):
+            for tr in self._grouped("training", "SELECT driver_id AS _k, * FROM driver_training WHERE status IS NULL "
+                                                "OR status!='Expired' ORDER BY driver_id, next_due_date").get(dr["id"], []):
                 due = parse_date(tr["next_due_date"]) or parse_date(tr["last_date"])
                 if due:
                     add(by_days((due - today).days, TRAINING_WARN_DAYS), dr["name"], tr["title"], due.isoformat())
@@ -223,14 +247,21 @@ class Analytics:
         days = max((date.fromisoformat(end) - date.fromisoformat(start)).days + 1, 1)
         fleet = self.fleet_kmpl()
         out: list[Row] = []
-        for v in self.db.q("SELECT * FROM vehicles WHERE (? IS NULL OR id = ?) ORDER BY reg", (vid, vid)):
+        p = (start, end)
+        disp = self._grouped(f"kpi_d_{p}", "SELECT vehicle_id AS _k, * FROM dispatches WHERE date BETWEEN ? AND ? "
+                                           "AND status!='Cancelled' ORDER BY vehicle_id, date, id", p)
+        fuel = self._grouped(f"kpi_f_{p}", "SELECT vehicle_id AS _k, COALESCE(SUM(litres),0) AS l, "
+                                           "COALESCE(SUM(cost),0) AS c FROM fuel_logs WHERE date BETWEEN ? AND ? "
+                                           "GROUP BY vehicle_id", p)
+        serv = self._grouped(f"kpi_s_{p}", "SELECT vehicle_id AS _k, COALESCE(SUM(cost),0) AS c FROM service_logs "
+                                           "WHERE date BETWEEN ? AND ? GROUP BY vehicle_id", p)
+        for v in sorted(self._by_id("vehicles").values(), key=lambda r: r["reg"]):
+            if vid is not None and v["id"] != vid:
+                continue
             i = v["id"]
-            ds = self.db.q("SELECT * FROM dispatches WHERE vehicle_id=? AND date BETWEEN ? AND ? AND status!='Cancelled'",
-                           (i, start, end))
-            f = self.db.q("SELECT COALESCE(SUM(litres),0) l, COALESCE(SUM(cost),0) c FROM fuel_logs "
-                          "WHERE vehicle_id=? AND date BETWEEN ? AND ?", (i, start, end))[0]
-            maint = self.db.q("SELECT COALESCE(SUM(cost),0) c FROM service_logs WHERE vehicle_id=? AND date BETWEEN ? AND ?",
-                              (i, start, end))[0]["c"]
+            ds = disp.get(i, [])
+            f = fuel.get(i, [{"l": 0.0, "c": 0.0}])[0]
+            maint = serv.get(i, [{"c": 0.0}])[0]["c"]
             km = sum(d["distance_km"] for d in ds)
             tonnes = sum(d["tonnage"] for d in ds)
             tkm = sum(d["tonnage"] * d["distance_km"] for d in ds)

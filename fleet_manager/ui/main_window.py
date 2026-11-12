@@ -1,4 +1,5 @@
 import os
+import time
 from datetime import datetime
 from typing import Any
 
@@ -75,6 +76,7 @@ class Section(QWidget):
         return self.pages[self.tabs.currentIndex()]
 
 
+PAGE_FRESH_SECONDS = 120  # a page loaded this recently is shown as is when its tab is clicked again
 DRAWER_BREAKPOINT = 1000  # narrower windows hide the sidebar; the ☰ button opens it as a drawer
 
 
@@ -86,6 +88,7 @@ class MainWindow(QMainWindow):
         self._sidebar_pref: bool | None = None  # None = automatic by window width
         self.db = db or open_database()
         self.an = Analytics(self.db)
+        self._loaded: dict[int, tuple[int, float]] = {}  # page -> (db.writes, when) at its last load
         cb = self.refresh_all
         self.tracking = TrackingService(self.db, self)
         self.tracking.synced.connect(self._on_synced)
@@ -481,11 +484,19 @@ class MainWindow(QMainWindow):
         i = self.pages.index(sec.current())
         self.page_title.setText(sec.name)
         self.page_sub.setText(self.meta[i][1])
+        # going back to a page loaded recently, with nothing saved since: show it as it is (instant on the cloud
+        # database, where a reload is several round trips). F5 / Refresh always reloads.
+        page = self.current_page()
+        stamp = self._loaded.get(id(page))
+        if stamp and stamp[0] == self.db.writes and time.monotonic() - stamp[1] < PAGE_FRESH_SECONDS:
+            return
         self.refresh_all()
 
     def refresh_all(self) -> None:
         self.an.reset()
-        self.current_page().refresh()
+        page = self.current_page()
+        page.refresh()
+        self._loaded[id(page)] = (self.db.writes, time.monotonic())
         self.refresh_btn.setToolTip(f"Refresh (F5) · last refreshed {datetime.now():%H:%M:%S}")
         self.status_tracking.setText(self._status_text())
         self.mirror.request()

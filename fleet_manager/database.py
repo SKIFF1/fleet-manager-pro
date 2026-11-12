@@ -1,5 +1,6 @@
 import math
 import re
+import time
 import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime
@@ -82,6 +83,9 @@ class Database:
         self.kind = "postgres" if dsn else "sqlite"
         self.path = Path(path)
         self._tx = 0
+        # bumped by every write through this connection: pages use it to skip reloading when nothing changed
+        self.writes = 0
+        self._settings: tuple[float, dict[str, str]] | None = None  # (loaded at, all settings), see setting()
         self._connect()
         if not self.readonly:
             self._create_schema()
@@ -190,6 +194,7 @@ class Database:
     @contextmanager
     def transaction(self) -> Iterator["Database"]:
         """Group several writes so they all succeed or all roll back."""
+        self.writes += 1
         if self.kind == "sqlite":
             self._tx += 1
             try:
@@ -210,6 +215,7 @@ class Database:
 
     def x(self, sql: str, params: Sequence[Any] = ()) -> int:
         """Execute and commit; returns the new row id for an INSERT."""
+        self.writes += 1
         if self.kind == "postgres":
             m = _INSERT_TABLE.match(sql)
             if m and m.group(1).lower() not in _NO_ID and "RETURNING" not in sql.upper():
@@ -225,6 +231,7 @@ class Database:
     def many(self, sql: str, rows: Sequence[Sequence[Any]]) -> None:
         if self.readonly:
             raise ReadOnlyError()
+        self.writes += 1
         if self.kind == "sqlite":
             self.con.executemany(sql, rows)
             if not self._tx:
@@ -255,12 +262,18 @@ class Database:
                (vehicle_id, datetime.now().strftime("%Y-%m-%d %H:%M:%S"), kind, message, author or self.actor()))
 
     def setting(self, key: str, default: str = "") -> str:
-        r = self.one("SELECT value FROM app_settings WHERE key=?", (key,))
-        return r["value"] if r and r["value"] is not None else default
+        """Settings are read all at once and kept for 30 s (one round trip instead of one per setting)."""
+        now = time.monotonic()
+        if self._settings is None or now - self._settings[0] > 30:
+            self._settings = (now, {r["key"]: r["value"] for r in self.q("SELECT key, value FROM app_settings")})
+        v = self._settings[1].get(key)
+        return v if v is not None else default
 
     def set_setting(self, key: str, value: Any) -> None:
         self.x("INSERT INTO app_settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                (key, str(value)))
+        if self._settings is not None:
+            self._settings[1][key] = str(value)
 
 
 # tables in foreign-key order, for copying a database to another server
