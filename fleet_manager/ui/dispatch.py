@@ -12,7 +12,7 @@ from ..config import CURRENCY, PRODUCT_LINES, UNITS
 from ..database import Database, IntegrityError, Row, haversine_km
 from ..records import _dispatch_ref
 from .responsive import FlowLayout, ResponsiveGrid, fit_to_screen
-from .common import button, export_table_csv, fill_table, label, make_table
+from .common import button, export_table_csv, fill_table, label, make_table, more_button
 from .documents import DocumentsPanel
 from .pre_dispatch import CHECKLISTS
 from .printing import build_document, print_preview, table_html
@@ -422,19 +422,17 @@ class DispatchesTab(QWidget):
         bar.addWidget(self.search, 1)
         bar.addWidget(self.status)
         bar.addWidget(self.count)
-        bar.addWidget(button("Export CSV", lambda: export_table_csv(self, self.table, "dispatches"), "ghost"))
-        bar.addWidget(button("+  New dispatch", self.add, "primary"))
-        actions = FlowLayout()
-        actions.addWidget(label("Double-click to open the dispatch form.", "muted"))
-        actions.addStretch(1)
-        actions.addWidget(button("Delete", self.delete, "danger"))
-        actions.addWidget(button("Print dispatch note", self.print_note, "ghost"))
-        actions.addWidget(button("Checklist", self._checklist, tip="Pre-dispatch checklist for this dispatch"))
-        actions.addWidget(button("Edit", self.edit))
+        bar.addSpacing(8)
+        # trip buttons appear only when they apply to the selected dispatch
         self.start_btn = button("▶  Start trip", self.start_trip)
-        self.complete_btn = button("✓  Complete trip", self.complete_trip, "primary")
-        actions.addWidget(self.start_btn)
-        actions.addWidget(self.complete_btn)
+        self.complete_btn = button("✓  Complete trip", self.complete_trip)
+        bar.addWidget(self.start_btn)
+        bar.addWidget(self.complete_btn)
+        bar.addWidget(more_button([
+            ("Open dispatch form", self.edit), ("Pre-dispatch checklist", self._checklist),
+            ("Print dispatch note", self.print_note), None,
+            ("Export CSV", lambda: export_table_csv(self, self.table, "dispatches")), ("Delete dispatch", self.delete)]))
+        bar.addWidget(button("+  New dispatch", self.add, "primary"))
         self.table = make_table()
         self.table.setMinimumHeight(260)
         self.table.doubleClicked.connect(lambda *_: self.edit())
@@ -442,7 +440,6 @@ class DispatchesTab(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addLayout(bar)
-        lay.addLayout(actions)
         lay.addWidget(self.table, 1)
 
     def refresh(self) -> None:
@@ -499,8 +496,9 @@ class DispatchesTab(QWidget):
     def _buttons(self) -> None:
         did = self.selected_id(quiet=True)
         st = self.db.one("SELECT status FROM dispatches WHERE id=?", (did,))["status"] if did else ""
-        self.start_btn.setEnabled(st == "Planned")
-        self.complete_btn.setEnabled(st in ("Planned", "In transit"))
+        for b, on in ((self.start_btn, st == "Planned"), (self.complete_btn, st in ("Planned", "In transit"))):
+            b.setEnabled(on)
+            b.setVisible(on)
 
     def add(self) -> None:
         if DispatchDialog(self.db, self.validate, None, self).exec() == QDialog.DialogCode.Accepted:

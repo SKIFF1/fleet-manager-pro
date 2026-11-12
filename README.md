@@ -1,5 +1,8 @@
 # Fleet Manager Pro
 
+Developed by **Regards Pvt Ltd**. Developer: **Stanley Mutocho**. See [CHANGELOG.md](CHANGELOG.md) for what
+changed in each version.
+
 Fleet operations for dispatch, vehicles, drivers, compliance, documents and costing:
 
 - **Windows app** (PySide6): the full system, on a **local database file** or a shared
@@ -31,11 +34,15 @@ installers and `latest.json`; the source code stays private.
   Android always asks you to confirm an install; the first time it also asks you to allow Fleet Manager to
   install apps. **Settings › App updates** shows the version and checks straight away.
 
-To publish an update: raise `APP_VERSION` in `fleet_manager/config.py` (the Android version follows it), then
+To publish an update: raise `APP_VERSION` in `fleet_manager/config.py` (the Android version follows it), add
+the version's section to `CHANGELOG.md`, then
 
 ```powershell
-python packaging/release.py --notes "What changed"
+python packaging/release.py
 ```
+
+The release notes come from the changelog. After updating, the Windows app shows that version's notes once; the
+full history is under your name (top right) › **What's new**.
 
 ## Android office app: setup
 
@@ -148,7 +155,7 @@ Devices are matched to vehicles by tracker ID (IMEI / device ID) or by registrat
 unmatched devices can be linked by hand. Another service (Cartrack, MiX, Geotab...) is one `Provider`
 subclass in `fleet_manager/tracking/providers.py`.
 
-Keyboard: `F5` refresh, `Ctrl+P` print, `Ctrl+1`..`Ctrl+9` jump to a page.
+Keyboard: `F5` refresh, `Ctrl+P` print, `Ctrl+1`..`Ctrl+8` jump to a section, `Ctrl+B` show or hide the sidebar.
 
 ## Modules
 

@@ -235,8 +235,10 @@ fun SettingsScreen(model: AppModel) {
             Text("Connecting to another server signs you out.", color = Palette.warn, fontSize = 13.sp)
             ConnectPanel(model) { changingServer = false }
         }
-        Panel(title = "App updates") {
+        Panel(title = "About & updates") {
             KeyValue("Version", com.fleetmanagerpro.office.BuildConfig.VERSION_NAME)
+            KeyValue("Developed by", "Regards Pvt Ltd")
+            KeyValue("Developer", "Stanley Mutocho")
             Text("New versions download automatically; you only confirm the install.",
                 color = Palette.muted, fontSize = 13.sp)
             if (model.updateStatus.isNotBlank()) Text(model.updateStatus, fontSize = 13.sp)

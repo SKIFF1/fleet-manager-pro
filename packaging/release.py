@@ -2,7 +2,7 @@
 
     python packaging/release.py              # build Windows + Android, then publish
     python packaging/release.py --no-build   # publish what is already in dist/
-    python packaging/release.py --notes "What changed"
+    python packaging/release.py --notes "What changed"   (default: this version's CHANGELOG.md section)
 
 Publishes v<APP_VERSION> to the public repo SKIFF1/fleet-manager-pro-releases (installer, APK, latest.json:
 this is what the apps download) and to the private source repo. Needs the GitHub CLI (gh), signed in.
@@ -63,7 +63,9 @@ def main() -> None:
             sys.exit(f"missing {f}: build it first (or drop --no-build)")
 
     base = f"https://github.com/{PUBLIC}/releases/download/{tag}"
-    notes = args.notes or f"Fleet Manager Pro {version}"
+    sys.path.insert(0, str(ROOT))
+    from fleet_manager.ui.whatsnew import release_notes  # the CHANGELOG.md section of this version
+    notes = args.notes or release_notes(version) or f"Fleet Manager Pro {version}"
     manifest = {
         "version": version,
         "notes": notes,

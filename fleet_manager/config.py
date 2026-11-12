@@ -3,7 +3,9 @@ import os
 
 # ───────────────────────────── CONFIG ─────────────────────────────
 APP_NAME = "Fleet Manager Pro"
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
+APP_DEVELOPER = "Regards Pvt Ltd"
+APP_AUTHOR = "Stanley Mutocho"
 DB_PATH = Path(os.environ.get("FLEET_DB", Path.home() / "fleet_manager.db"))
 CURRENCY = "$"
 DOC_WARN_DAYS = 30            # document expiry warning window
@@ -69,21 +71,36 @@ QToolTip {{ color: {C['text']}; background-color: {C['raised']}; border: 1px sol
 /* ── shell ── */
 QFrame#sidebar {{ background-color: {C['surface']}; border-right: 1px solid {C['border']}; }}
 QFrame#sidebar QWidget {{ background-color: transparent; }}
-QLabel#brand {{ color: {C['text']}; font-size: 13pt; font-weight: 700; }}
-QLabel#brandSub {{ color: {C['muted']}; font-size: 8pt; letter-spacing: 1px; }}
+QLabel#brand {{ color: {C['text']}; font-size: 12pt; font-weight: 700; }}
+QLabel#brandSub {{ color: {C['muted']}; font-size: 9pt; }}
 QLabel#navSection {{ color: #5d6f89; font-size: 7.5pt; font-weight: 700; letter-spacing: 1.5px; padding: 12px 14px 4px 14px; }}
-QListWidget#nav {{ border: 0; outline: 0; padding: 0 8px; }}
-QListWidget#nav::item {{ color: {C['muted']}; padding: 9px 12px; border-radius: 7px; margin: 1px 0; }}
+QListWidget#nav {{ border: 0; outline: 0; padding: 0 10px; font-size: 10.5pt; }}
+QListWidget#nav::item {{ color: {C['muted']}; padding: 0 14px; border-radius: 8px; margin: 2px 0; }}
 QListWidget#nav::item:hover {{ color: {C['text']}; background-color: {C['panel']}; }}
-QListWidget#nav::item:selected {{ color: {C['text']}; background-color: {C['accent_dim']}; font-weight: 600; }}
+QListWidget#nav::item:selected {{ color: {C['text']}; background-color: {C['raised']}; font-weight: 600;
+                                  border-left: 3px solid {C['accent']}; }}
 QFrame#header {{ background-color: {C['bg']}; border-bottom: 1px solid {C['border']}; }}
 QFrame#header QWidget {{ background-color: transparent; }}
-QLabel#pageTitle {{ font-size: 16pt; font-weight: 700; }}
+QLabel#pageTitle {{ font-size: 15pt; font-weight: 700; }}
 QLabel#pageSubtitle {{ color: {C['muted']}; }}
 QLabel#muted {{ color: {C['muted']}; background: transparent; }}
 QLabel#sectionTitle {{ font-size: 11pt; font-weight: 700; background: transparent; }}
-QStatusBar {{ background-color: {C['surface']}; color: {C['muted']}; border-top: 1px solid {C['border']}; }}
-QStatusBar QLabel {{ color: {C['muted']}; background: transparent; padding: 0 8px; }}
+QStatusBar {{ background-color: {C['bg']}; color: {C['muted']}; border-top: 1px solid {C['border']}; }}
+QStatusBar QLabel {{ color: #6b7d97; background: transparent; padding: 2px 10px; font-size: 8.5pt; }}
+
+/* user menu (top right) and the 'More' menu on list pages */
+QToolButton#userMenu, QToolButton#more {{ color: {C['text']}; background: transparent; border: 1px solid transparent;
+    border-radius: 7px; padding: 7px 12px; font-weight: 600; }}
+QToolButton#more {{ border: 1px solid {C['border_hi']}; background-color: {C['raised']}; }}
+QToolButton#userMenu:hover, QToolButton#more:hover {{ background-color: {C['panel']}; border-color: {C['border_hi']}; }}
+QToolButton#userMenu::menu-indicator, QToolButton#more::menu-indicator {{ image: none; width: 0; }}
+
+/* tabs inside a sidebar section */
+QTabBar#sectionTabs {{ background: transparent; border-bottom: 1px solid {C['border']}; }}
+QTabBar#sectionTabs::tab {{ color: {C['muted']}; background: transparent; border: 0;
+    border-bottom: 2px solid transparent; padding: 8px 2px; margin-right: 22px; font-size: 10pt; }}
+QTabBar#sectionTabs::tab:selected {{ color: {C['text']}; border-bottom: 2px solid {C['accent']}; font-weight: 600; }}
+QTabBar#sectionTabs::tab:hover:!selected {{ color: {C['text']}; }}
 
 QMenuBar {{ background-color: {C['surface']}; border-bottom: 1px solid {C['border']}; padding: 2px 6px; }}
 QMenuBar::item {{ padding: 6px 12px; border-radius: 5px; background: transparent; }}
@@ -93,10 +110,10 @@ QMenu::item {{ padding: 7px 24px; border-radius: 4px; }}
 QMenu::separator {{ height: 1px; background: {C['border']}; margin: 4px 8px; }}
 
 /* ── cards ── */
-QFrame#card {{ background-color: {C['panel']}; border: 1px solid {C['border']}; border-radius: 12px; }}
+QFrame#card {{ background-color: {C['surface']}; border: 1px solid {C['border']}; border-radius: 10px; }}
 QFrame#card QLabel {{ background: transparent; }}
-QLabel#cardTitle {{ color: {C['muted']}; font-size: 8.5pt; font-weight: 600; letter-spacing: 0.5px; }}
-QLabel#cardValue {{ font-size: 20pt; font-weight: 700; }}
+QLabel#cardTitle {{ color: {C['muted']}; font-size: 9pt; }}
+QLabel#cardValue {{ font-size: 19pt; font-weight: 700; }}
 QLabel#cardHint {{ color: {C['muted']}; font-size: 8.5pt; }}
 QFrame#panel {{ background-color: {C['surface']}; border: 1px solid {C['border']}; border-radius: 12px; }}
 QFrame#panel QLabel, QFrame#panel QCheckBox {{ background: transparent; }}
@@ -164,6 +181,21 @@ QScrollBar:horizontal {{ height: 10px; background: transparent; margin: 2px; }}
 QScrollBar::handle:horizontal {{ background: #2c3d55; min-width: 28px; border-radius: 4px; }}
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ width: 0; height: 0; background: none; }}
 QDialogButtonBox QPushButton {{ min-width: 80px; }}
+
+/* sign-in and first-run screens */
+QDialog#login {{ background-color: {C['surface']}; }}
+QDialog#login QLabel {{ background: transparent; }}
+QDialog#login QLineEdit {{ background-color: {C['bg']}; padding: 8px 12px; font-size: 10.5pt; }}
+QLabel#loginTitle {{ font-size: 17pt; font-weight: 700; background: transparent; }}
+QLabel#fieldLabel {{ color: {C['muted']}; font-size: 9pt; font-weight: 600; background: transparent; }}
+QLabel#loginError {{ color: {C['bad']}; background-color: #2a161b; border: 1px solid #5b2a33; border-radius: 7px;
+                     padding: 8px 10px; }}
+QLabel#faint {{ color: #6b7d97; font-size: 8.5pt; background: transparent; }}
+QPushButton#bigButton {{ padding: 10px 14px; font-size: 10.5pt; }}
+QFrame#loginRule {{ background-color: {C['border']}; border: 0; }}
+QPushButton[variant="link"] {{ background: transparent; border: 0; color: {C['muted']}; padding: 4px 0;
+                               font-weight: 400; font-size: 8.5pt; text-align: left; }}
+QPushButton[variant="link"]:hover {{ color: {C['accent']}; }}
 """
 
 SCHEMA = """

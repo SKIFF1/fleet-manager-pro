@@ -15,7 +15,8 @@ version_info = VSVersionInfo(
     ffi=FixedFileInfo(filevers=nums, prodvers=nums),
     kids=[
         StringFileInfo([StringTable("040904B0", [
-            StringStruct("CompanyName", "Fleet Manager Pro"),
+            StringStruct("CompanyName", "Regards Pvt Ltd"),
+            StringStruct("LegalCopyright", "© Regards Pvt Ltd. Developer: Stanley Mutocho"),
             StringStruct("FileDescription", "Fleet Manager Pro"),
             StringStruct("FileVersion", version),
             StringStruct("InternalName", "FleetManagerPro"),
@@ -34,6 +35,7 @@ a = Analysis(
         (str(ROOT / "fleet_manager" / "assets"), "fleet_manager/assets"),
         (str(ROOT / "fleet_manager" / "android_api.sql"), "fleet_manager"),
         (str(ROOT / "docs"), "docs"),
+        (str(ROOT / "CHANGELOG.md"), "."),
         (str(ROOT / "supabase"), "supabase"),
     ],
     hiddenimports=["psycopg_binary", "PySide6.QtPrintSupport", "PySide6.QtPdf"],

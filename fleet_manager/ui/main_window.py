@@ -1,10 +1,11 @@
+import os
 from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
-                               QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
+                               QScrollArea, QStackedWidget, QTabBar, QToolButton, QVBoxLayout, QWidget)
 
 from ..analytics import Analytics
 from ..config import APP_NAME, APP_VERSION
@@ -27,6 +28,7 @@ from .pre_dispatch import PreDispatchTab
 from .reports import DriverTrainingTab, FuelCalculatorTab, ReportsTab, TripSheetTab
 from .responsive import SETTINGS, TEXT_SIZES, apply_text_size
 from .updates import UpdateService
+from .whatsnew import show_about, show_whats_new
 from .vehicles import VehiclesTab
 
 def _scrollable(page: QWidget) -> QScrollArea:
@@ -37,6 +39,40 @@ def _scrollable(page: QWidget) -> QScrollArea:
     area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     area.setWidget(page)
     return area
+
+
+class Section(QWidget):
+    """One sidebar entry: its pages as tabs (no tab bar when there is only one page)."""
+
+    changed = Signal()
+
+    def __init__(self, name: str, pages: list[tuple[str, Any]]) -> None:
+        super().__init__()
+        self.name = name
+        self.pages = [w for _, w in pages]
+        self.tabs = QTabBar()
+        self.tabs.setObjectName("sectionTabs")
+        self.tabs.setExpanding(False)
+        self.tabs.setDrawBase(False)
+        self.tabs.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stack = QStackedWidget()
+        for title, w in pages:
+            self.tabs.addTab(title)
+            self.stack.addWidget(_scrollable(w))
+        self.tabs.setVisible(len(pages) > 1)
+        self.tabs.currentChanged.connect(self._switch)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(14)
+        lay.addWidget(self.tabs)
+        lay.addWidget(self.stack, 1)
+
+    def _switch(self, i: int) -> None:
+        self.stack.setCurrentIndex(i)
+        self.changed.emit()
+
+    def current(self) -> Any:
+        return self.pages[self.tabs.currentIndex()]
 
 
 DRAWER_BREAKPOINT = 1000  # narrower windows hide the sidebar; the ☰ button opens it as a drawer
@@ -96,61 +132,55 @@ class MainWindow(QMainWindow):
         self.database = DatabaseTab(self.db, self.mirror)
         self.admin_pages = (self.company, self.users, self.integrations, self.mobile_tab, self.database)
 
-        # (section, nav label, page title, subtitle, widget)
-        nav: list[tuple[str, str, str, str, Any]] = [
-            ("OVERVIEW", "Dashboard", "Dashboard", "Fleet performance over the last 30 days", self.dashboard),
-            ("OVERVIEW", "Vehicles", "Vehicles", "Every vehicle with live tracking, updates and settings", self.vehicles),
-            ("OVERVIEW", "Live tracking", "Live tracking", "Latest GPS fixes and route playback", self.gps),
-            ("OPERATIONS", "Dispatches", "Dispatches", "Plan loads, routes and costing", self.dispatches),
-            ("OPERATIONS", "Trip sheets", "Trip sheets", "Odometer, fuel and stops per trip", self.trip_sheets),
-            ("OPERATIONS", "Pre-dispatch checks", "Pre-dispatch checks",
-             "Printable inspection checklists and vehicle handover forms", self.pre_dispatch),
-            ("FLEET", "Drivers", "Drivers", "Licences, medicals and status", self.drivers),
-            ("FLEET", "Driver training", "Driver training", "Training records and refresher schedule",
-             self.driver_training),
-            ("FLEET", "Fuel", "Fuel log", "Fills, cost and odometer readings", self.fuel),
-            ("FLEET", "Service", "Service log", "Maintenance history and costs", self.service),
-            ("FLEET", "Documents", "Documents",
-             "Licences, IDs, credentials, vehicle papers, receipts, checklists and dispatch paperwork", self.documents),
-            ("INSIGHTS", "Reports", "Reports", "KPI, costing and compliance reports - print, PDF or CSV",
-             self.reports),
-            ("INSIGHTS", "Fuel calculator", "Fuel calculator", "Estimate trip fuel and cost", self.fuel_calc),
-            ("SETTINGS", "Company profile", "Company profile",
-             "Name, address and logo used on reports and printed forms", self.company),
-            ("SETTINGS", "Users", "Users", "Sign-in accounts and roles", self.users),
-            ("SETTINGS", "Tracking services", "Tracking services",
-             "Connect live GPS tracking (Wialon, Traccar, Samsara) and link devices to vehicles", self.integrations),
-            ("SETTINGS", "Mobile app", "Mobile app",
-             "Import trips, fuel receipts, documents and checklists from the driver app (Supabase)", self.mobile_tab),
-            ("SETTINGS", "Database", "Database", "Local file or shared PostgreSQL / Supabase server", self.database),
+        # sidebar section -> its pages (tab label, subtitle, widget)
+        layout: list[tuple[str, list[tuple[str, str, Any]]]] = [
+            ("Dashboard", [("Dashboard", "Fleet performance over the last 30 days", self.dashboard)]),
+            ("Dispatch", [
+                ("Dispatches", "Plan loads, start and complete trips", self.dispatches),
+                ("Trip sheets", "Odometer, fuel and stops per trip", self.trip_sheets),
+                ("Pre-dispatch checks", "Inspection checklists and vehicle handover", self.pre_dispatch)]),
+            ("Fleet", [
+                ("Vehicles", "Every vehicle with its tracking, updates and settings", self.vehicles),
+                ("Live tracking", "Latest positions and route playback", self.gps),
+                ("Service log", "Maintenance history and costs", self.service)]),
+            ("Drivers", [
+                ("Drivers", "Licences, medicals and status", self.drivers),
+                ("Training", "Training records and refresher schedule", self.driver_training)]),
+            ("Fuel", [
+                ("Fuel log", "Fills with receipts, cost and odometer", self.fuel),
+                ("Fuel calculator", "Estimate trip fuel and cost", self.fuel_calc)]),
+            ("Documents", [("Documents", "Licences, vehicle papers, receipts and dispatch paperwork", self.documents)]),
+            ("Reports", [("Reports", "KPI, costing and compliance reports to print or export", self.reports)]),
+            ("Settings", [
+                ("Company", "Name, address and logo for reports and forms", self.company),
+                ("Users", "Sign-in accounts and roles", self.users),
+                ("Tracking", "Live GPS services and device links", self.integrations),
+                ("Mobile app", "Driver app import and the Android office app", self.mobile_tab),
+                ("Database", "Local file or shared cloud database", self.database)]),
         ]
         self.pages: list[Any] = []
-        self.meta: list[tuple[str, str]] = []
+        self.meta: list[tuple[str, str]] = []  # (title, subtitle) per page, same order as self.pages
+        self.page_loc: list[tuple[int, int]] = []  # (section, tab) per page
+        self.sections: list[Section] = []
         self.stack = QStackedWidget()
         self.nav = QListWidget()
         self.nav.setObjectName("nav")
         self.nav.setIconSize(QSize(0, 0))
         self.nav.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        section = ""
-        for sec, name, title, sub, page in nav:
-            if sec != section:
-                section = sec
-                head = QListWidgetItem(sec)
-                head.setFlags(Qt.ItemFlag.NoItemFlags)
-                head.setData(Qt.ItemDataRole.UserRole, -1)
-                head.setSizeHint(QSize(0, 28))
-                f = head.font()
-                f.setPointSizeF(7.5)
-                f.setBold(True)
-                head.setFont(f)
-                self.nav.addItem(head)
+        for si, (name, pages) in enumerate(layout):
+            for ti, (title, sub, page) in enumerate(pages):
+                self.pages.append(page)
+                self.meta.append((title, sub))
+                self.page_loc.append((si, ti))
+            sec = Section(name, [(t, w) for t, _, w in pages])
+            sec.changed.connect(lambda si=si: self._section_tab_changed(si))
+            self.sections.append(sec)
+            self.stack.addWidget(sec)
             item = QListWidgetItem(name)
-            item.setData(Qt.ItemDataRole.UserRole, len(self.pages))
-            item.setSizeHint(QSize(0, 33))
+            item.setData(Qt.ItemDataRole.UserRole, si)
+            item.setSizeHint(QSize(0, 40))
             self.nav.addItem(item)
-            self.pages.append(page)
-            self.meta.append((title, sub))
-            self.stack.addWidget(_scrollable(page))
+        self.settings_section = len(layout) - 1
         self.nav.currentItemChanged.connect(self._nav_changed)
 
         self.setCentralWidget(self._build_shell())
@@ -158,11 +188,16 @@ class MainWindow(QMainWindow):
         self.updates.ready.connect(self._update_ready)
         if self.updates.installer:
             self._update_ready(self.updates.version)
-        self._build_menu()
+        self._build_actions()
         self._build_status()
         self.apply_user()
         self._restore_window()
-        self.nav.setCurrentRow(1)
+        self.nav.setCurrentRow(0)
+        if self.prefs.value("seen_version", "") != APP_VERSION:  # first start after an update
+            updated = self.prefs.contains("geometry")  # used before; a brand-new install needs no notes
+            self.prefs.setValue("seen_version", APP_VERSION)
+            if updated and os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+                QTimer.singleShot(800, lambda: show_whats_new(self, only_latest=True))
         if self.tracking.auto:
             QTimer.singleShot(1500, self.tracking.sync_all)  # first live pull shortly after start-up
         QTimer.singleShot(3000, self.mobile.import_now)  # then anything drivers sent while the app was closed
@@ -171,63 +206,61 @@ class MainWindow(QMainWindow):
     def _build_shell(self) -> QWidget:
         side = self.side = QFrame()
         side.setObjectName("sidebar")
-        side.setFixedWidth(232)
+        side.setFixedWidth(220)
         sl = QVBoxLayout(side)
-        sl.setContentsMargins(0, 18, 0, 12)
+        sl.setContentsMargins(0, 20, 0, 16)
         sl.setSpacing(0)
         brand = QVBoxLayout()
-        brand.setContentsMargins(20, 0, 20, 10)
-        brand.setSpacing(0)
-        brand.addWidget(label("◆  " + APP_NAME, "brand"))
-        self.brand_sub = label("FLEET OPERATIONS SUITE", "brandSub")
+        brand.setContentsMargins(22, 0, 20, 18)
+        brand.setSpacing(2)
+        brand.addWidget(label(APP_NAME, "brand"))
+        self.brand_sub = label("", "brandSub")
+        self.brand_sub.setWordWrap(True)
         brand.addWidget(self.brand_sub)
         sl.addLayout(brand)
         sl.addWidget(self.nav, 1)
-        where = self.db.path.name if self.db.kind == "sqlite" else "PostgreSQL server"
-        sl.addWidget(label(f"   v{APP_VERSION}  ·  {where}", "muted"))
 
         header = QFrame()
         header.setObjectName("header")
         hl = QHBoxLayout(header)
-        hl.setContentsMargins(16, 14, 20, 12)
+        hl.setContentsMargins(16, 14, 24, 14)
+        hl.setSpacing(8)
         self.menu_btn = button("☰", self.toggle_sidebar, "ghost", "Show / hide the menu (Ctrl+B)")
         self.menu_btn.setFixedWidth(40)
-        hl.addWidget(self.menu_btn, 0, Qt.AlignmentFlag.AlignTop)
+        hl.addWidget(self.menu_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         titles = QVBoxLayout()
-        titles.setSpacing(2)
+        titles.setSpacing(0)
         self.page_title = label("", "pageTitle")
         self.page_sub = label("", "pageSubtitle")
-        self.page_sub.setWordWrap(True)
         titles.addWidget(self.page_title)
         titles.addWidget(self.page_sub)
         hl.addLayout(titles, 1)
-        self.updated = label("", "muted")
-        hl.addWidget(self.updated)
-        hl.addWidget(button("⟳  Refresh", self.refresh_all, tip="Reload data (F5)"))
-        hl.addSpacing(8)
         if self.db.readonly:
             from .. import mirror
             last = mirror.info(self.db.path).get("last_sync", "unknown")
-            offline = label(f"OFFLINE · read-only local copy · synced {last}", "muted")
+            offline = label(f"Offline · read-only copy from {last}", "muted")
             offline.setStyleSheet("color: #04201d; background: #fbbf24; border-radius: 6px; padding: 4px 10px; "
                                   "font-weight: 700;")
             offline.setToolTip("The cloud database could not be reached. You can view and print; changes are "
                                "disabled until you restart with the connection back.")
             hl.addWidget(offline)
-        self.update_btn = button("⬆  Update ready", lambda: self.updates.offer(), "primary",
+        self.update_btn = button("Update ready", lambda: self.updates.offer(), "primary",
                                  "A new version is downloaded. Click to restart and install it now.")
         self.update_btn.hide()
         hl.addWidget(self.update_btn)
-        self.user_label = label("", "muted")
-        self.user_label.setTextFormat(Qt.TextFormat.RichText)
-        hl.addWidget(self.user_label)
-        self.sign_out_btn = button("Sign out", self.sign_out, "ghost")
-        hl.addWidget(self.sign_out_btn)
+        self.refresh_btn = button("Refresh", self.refresh_all, "ghost", "Refresh (F5)")
+        hl.addWidget(self.refresh_btn)
+        self.user_btn = QToolButton()
+        self.user_btn.setObjectName("userMenu")
+        self.user_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.user_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.user_btn.setMenu(QMenu(self.user_btn))
+        hl.addWidget(self.user_btn)
 
         content = QWidget()
         cl = QVBoxLayout(content)
         self.content_layout = cl
-        cl.setContentsMargins(28, 18, 28, 22)
+        cl.setContentsMargins(28, 20, 28, 24)
         cl.addWidget(self.stack)
 
         main = QWidget()
@@ -245,27 +278,31 @@ class MainWindow(QMainWindow):
         lay.addWidget(main, 1)
         return shell
 
-    def _build_menu(self) -> None:
+    def _build_actions(self) -> None:
+        """No menu bar: keyboard shortcuts live on the window, everything else in the user menu (top right)."""
         def act(text: str, fn: Any, key: str | QKeySequence.StandardKey | None = None) -> QAction:
             a = QAction(text, self)
             a.triggered.connect(fn)
             if key:
                 a.setShortcut(QKeySequence(key))
+                a.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
             return a
 
-        file = self.menuBar().addMenu("&File")
-        file.addAction(act("Print...", self.print_current, QKeySequence.StandardKey.Print))
-        file.addSeparator()
-        self.demo_action = act("Load demo data", self.load_demo)
-        file.addAction(self.demo_action)
-        file.addSeparator()
-        file.addAction(act("Change my password...", self.change_password))
-        file.addAction(act("Sign out", self.sign_out))
-        file.addAction(act("Exit", self.close, QKeySequence.StandardKey.Quit))
-        view = self.menuBar().addMenu("&View")
-        view.addAction(act("Refresh", self.refresh_all, "F5"))
-        view.addAction(act("Show / hide menu", self.toggle_sidebar, "Ctrl+B"))
-        sizes = view.addMenu("Text size")
+        self.print_action = act("Print this page", self.print_current, QKeySequence.StandardKey.Print)
+        for a in (self.print_action, act("Refresh", self.refresh_all, "F5"),
+                  act("Show / hide menu", self.toggle_sidebar, "Ctrl+B"),
+                  act("Larger text", lambda: self.step_text_size(1), QKeySequence.StandardKey.ZoomIn),
+                  act("Smaller text", lambda: self.step_text_size(-1), QKeySequence.StandardKey.ZoomOut),
+                  *(act(sec.name, lambda _=False, i=i: self.nav.setCurrentRow(i), f"Ctrl+{i + 1}")
+                    for i, sec in enumerate(self.sections))):
+            self.addAction(a)
+
+        menu = self.user_btn.menu()
+        self.user_header = menu.addAction("")
+        self.user_header.setEnabled(False)
+        menu.addSeparator()
+        menu.addAction(act("Change my password...", self.change_password))
+        sizes = menu.addMenu("Text size")
         group = QActionGroup(self)
         current = self.prefs.value("text_size", "Normal")
         for name in TEXT_SIZES:
@@ -274,45 +311,36 @@ class MainWindow(QMainWindow):
             a.setChecked(name == current)
             group.addAction(a)
             sizes.addAction(a)
-        sizes.addSeparator()
-        sizes.addAction(act("Larger", lambda: self.step_text_size(1), QKeySequence.StandardKey.ZoomIn))
-        sizes.addAction(act("Smaller", lambda: self.step_text_size(-1), QKeySequence.StandardKey.ZoomOut))
         self.text_actions = group
-        view.addSeparator()
-        for i, (title, _) in enumerate(self.meta[:9]):
-            view.addAction(act(title, lambda _=False, i=i: self.go(i), f"Ctrl+{i + 1}"))
-        help_menu = self.menuBar().addMenu("&Help")
-        help_menu.addAction(act("Check for updates...", lambda: self.updates.check()))
-        help_menu.addSeparator()
-        help_menu.addAction(act(f"About {APP_NAME}", self.about))
+        menu.addAction(self.print_action)
+        menu.addSeparator()
+        self.demo_action = act("Load demo data", self.load_demo)
+        menu.addAction(self.demo_action)
+        menu.addAction(act("Check for updates...", lambda: self.updates.check()))
+        menu.addAction(act("What's new", lambda: show_whats_new(self)))
+        menu.addAction(act(f"About {APP_NAME}", self.about))
+        menu.addSeparator()
+        menu.addAction(act("Sign out", self.sign_out))
 
     def _build_status(self) -> None:
-        self.status_db = label(f"Database: {self.db.label()}")
+        """One quiet line: where the data lives (left) and sync status (right)."""
+        kind = ("Local database" if self.db.kind == "sqlite"
+                else "Cloud database" if "supabase" in self.db.label().lower() else "Server database")
+        self.status_db = label(("● " if not self.db.readonly else "○ ") + kind)
+        self.status_db.setToolTip(self.db.label())
         self.status_tracking = label("")
-        self.status_fleet = label("")
-        self.status_clock = label("")
         sb = self.statusBar()
         sb.setSizeGripEnabled(False)
         sb.addWidget(self.status_db, 1)
         sb.addPermanentWidget(self.status_tracking)
-        sb.addPermanentWidget(self.status_fleet)
-        sb.addPermanentWidget(self.status_clock)
-        self.clock = QTimer(self)
-        self.clock.timeout.connect(self._tick)
-        self.clock.start(1000)
-        self._tick()
-
-    def _tick(self) -> None:
-        self.status_clock.setText(datetime.now().strftime("%a %d %b %Y  %H:%M:%S"))
 
     def go(self, page: int) -> None:
-        for r in range(self.nav.count()):
-            if self.nav.item(r).data(Qt.ItemDataRole.UserRole) == page:
-                self.nav.setCurrentRow(r)
-                return
+        si, ti = self.page_loc[page]
+        self.sections[si].tabs.setCurrentIndex(ti)
+        self.nav.setCurrentRow(si)
 
     def current_page(self) -> Any:
-        return self.pages[self.stack.currentIndex()]
+        return self.sections[self.stack.currentIndex()].current()
 
     def show_page(self, page: Any) -> None:
         self.go(self.pages.index(page))
@@ -324,16 +352,14 @@ class MainWindow(QMainWindow):
         """Window title, branding and role-based access for the signed-in user."""
         company = self.db.company()["name"]
         self.setWindowTitle(f"{company} - {APP_NAME}" if company else APP_NAME)
-        self.brand_sub.setText((company or "Fleet operations suite").upper())
+        self.brand_sub.setText(company or "Fleet operations")
         u = self.db.user
-        self.user_label.setText(f"<b>{u['full_name'] or u['username']}</b> &nbsp;·&nbsp; {u['role']}" if u else "")
+        name = (u["full_name"] or u["username"]) if u else ""
+        self.user_btn.setText(f"{name}  ▾" if name else "Account  ▾")
+        self.user_header.setText(f"{name} · {u['role']}" if u else "")
         admin = self.is_admin()
-        hidden = {self.pages.index(p) for p in self.admin_pages} if not admin else set()
-        for r in range(self.nav.count()):
-            it = self.nav.item(r)
-            idx = it.data(Qt.ItemDataRole.UserRole)
-            it.setHidden(idx in hidden or (idx < 0 and it.text() == "SETTINGS" and not admin))
-        self.demo_action.setEnabled(admin)
+        self.nav.item(self.settings_section).setHidden(not admin)
+        self.demo_action.setVisible(admin)
         if self.current_page() in self.admin_pages and not admin:
             self.go(0)
 
@@ -407,10 +433,9 @@ class MainWindow(QMainWindow):
         narrow = self.narrow()
         if self._sidebar_pref is None:
             self.side.setVisible(not narrow)
-        compact = self.width() < 900  # tighter margins and fewer header extras on small windows
-        self.content_layout.setContentsMargins(*((12, 10, 12, 12) if compact else (28, 18, 28, 22)))
-        self.updated.setVisible(self.width() >= 1150)
-        self.user_label.setVisible(self.width() >= 820)
+        compact = self.width() < 900  # tighter margins on small windows
+        self.content_layout.setContentsMargins(*((12, 12, 12, 12) if compact else (28, 20, 28, 24)))
+        self.menu_btn.setVisible(narrow)
         self.page_sub.setVisible(self.width() >= 700)
 
     def toggle_sidebar(self) -> None:
@@ -432,23 +457,28 @@ class MainWindow(QMainWindow):
         self.set_text_size(names[i])
 
     def _nav_changed(self, item: QListWidgetItem | None, _prev: Any = None) -> None:
-        if item is None or item.data(Qt.ItemDataRole.UserRole) < 0:
+        if item is None:
             return
         if self.narrow() and self._sidebar_pref is None and self.isVisible():
             self.side.hide()  # drawer closes after picking a page
-        i = item.data(Qt.ItemDataRole.UserRole)
-        self.stack.setCurrentIndex(i)
-        self.page_title.setText(self.meta[i][0])
+        self.stack.setCurrentIndex(item.data(Qt.ItemDataRole.UserRole))
+        self._page_changed()
+
+    def _section_tab_changed(self, si: int) -> None:
+        if self.stack.currentIndex() == si:
+            self._page_changed()
+
+    def _page_changed(self) -> None:
+        sec = self.sections[self.stack.currentIndex()]
+        i = self.pages.index(sec.current())
+        self.page_title.setText(sec.name)
         self.page_sub.setText(self.meta[i][1])
         self.refresh_all()
 
     def refresh_all(self) -> None:
         self.an.reset()
         self.current_page().refresh()
-        n = self.db.one("""SELECT COUNT(*) AS v, SUM(CASE WHEN status='Active' THEN 1 ELSE 0 END) AS a,
-                           (SELECT COUNT(*) FROM drivers WHERE status='Active') AS d FROM vehicles""") or {}
-        self.status_fleet.setText(f"{n.get('v') or 0} vehicles · {n.get('a') or 0} active · {n.get('d') or 0} drivers")
-        self.updated.setText(f"Updated {datetime.now():%H:%M:%S}")
+        self.refresh_btn.setToolTip(f"Refresh (F5) · last refreshed {datetime.now():%H:%M:%S}")
         self.status_tracking.setText(self._status_text())
         self.mirror.request()
         if self.current_page() is self.company:
@@ -511,12 +541,8 @@ class MainWindow(QMainWindow):
         self.refresh_all()
 
     def _update_ready(self, version: str) -> None:
-        self.update_btn.setText(f"⬆  Update {version} ready")
+        self.update_btn.setText(f"Update {version} ready")
         self.update_btn.show()
 
     def about(self) -> None:
-        QMessageBox.about(self, f"About {APP_NAME}",
-                          f"<h3>{APP_NAME} {APP_VERSION}</h3>"
-                          "<p>Fleet operations: vehicles, live tracking, dispatch, compliance, "
-                          "maintenance and costing.</p>"
-                          f"<p style='color:#8a9bb3'>Database: {self.db.label()}</p>")
+        show_about(self, self.db.label())

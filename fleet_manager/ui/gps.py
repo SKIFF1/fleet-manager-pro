@@ -122,8 +122,7 @@ class GpsTab(QWidget):
         self.db, self.an, self.on_change = db, an, on_change
         self.current_vid: int | None = None
         bar = FlowLayout()
-        bar.addWidget(label("Latest position per vehicle from your tracking services. Select a row to plot its "
-                            "last 500 points.", "muted"))
+        bar.addWidget(label("Select a vehicle to plot its last 500 positions.", "muted"))
         bar.addStretch(1)
         bar.addWidget(button("Import history (CSV)", self.import_csv, "ghost",
                              "Backfill past positions. Columns: reg, ts, lat, lon, speed"))
@@ -138,7 +137,7 @@ class GpsTab(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addLayout(bar)
-        lay.addWidget(split)
+        lay.addWidget(split, 1)
 
     def refresh(self) -> None:
         _, rows = self.db.table(

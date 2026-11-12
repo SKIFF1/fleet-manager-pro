@@ -106,9 +106,8 @@ class MobileTab(QWidget):
         form.setContentsMargins(18, 14, 18, 14)
         form.setVerticalSpacing(9)
         form.addRow(label("Driver app (Supabase)", "sectionTitle"))
-        intro = label("Drivers submit trips, fuel fills with receipt photos, documents and checklists from the Android "
-                      "app. They are stored in Supabase and imported here automatically. Settings are saved on this "
-                      "computer only.", "muted")
+        intro = label("Trips, fuel receipts, documents and checklists sent from phones are imported automatically. "
+                      "Saved on this computer only.", "muted")
         intro.setWordWrap(True)
         form.addRow(intro)
         for text, w in (("Project URL", self.url), ("Anon key", self.key), ("Office email", self.email),
@@ -116,11 +115,11 @@ class MobileTab(QWidget):
             form.addRow(text, w)
         form.addRow("", auto)
         actions = FlowLayout()
-        actions.addWidget(button("Setup guide & SQL", self.open_setup, "ghost",
-                                 "supabase/mobile_schema.sql and docs/MOBILE_APP_API.md"))
-        actions.addStretch(1)
         self.state = label("", "muted")
         actions.addWidget(self.state)
+        actions.addStretch(1)
+        actions.addWidget(button("Setup guide", self.open_setup, "ghost",
+                                 "supabase/mobile_schema.sql and docs/MOBILE_APP_API.md"))
         actions.addWidget(button("Save", self.save))
         actions.addWidget(button("Import now", self.import_now, "primary"))
         form.addRow(actions)
@@ -132,19 +131,26 @@ class MobileTab(QWidget):
         android.setObjectName("panel")
         al = QVBoxLayout(android)
         al.setContentsMargins(18, 14, 18, 14)
-        al.addWidget(label("Android office app", "sectionTitle"))
+        al.setSpacing(10)
+        head = QHBoxLayout()
+        head.addWidget(label("Android office app", "sectionTitle"))
+        self.progress = label("", "muted")
+        head.addWidget(self.progress)
+        head.addStretch(1)
+        head.addWidget(button("Check again", self._load_android, "ghost"))
+        self.install_btn = button("Enable Android access", self.install_android, "primary",
+                                  "Install or update the secure Data API layer in Supabase")
+        head.addWidget(self.install_btn)
+        al.addLayout(head)
         self.android_state = label("", "muted")
         self.android_state.setWordWrap(True)
         self.android_state.setTextFormat(Qt.TextFormat.RichText)
-        al.addWidget(button("Check again", self._load_android, "ghost"))
         al.addWidget(self.android_state)
         abar = FlowLayout()
-        abar.addWidget(label("Accounts sign up in the Android app; give them access here.", "muted"))
+        abar.addWidget(label("Accounts (people sign up in the phone app)", "muted"))
+        abar.addStretch(1)
         abar.addWidget(button("Remove access", lambda: self.set_role(None), "danger"))
         abar.addWidget(button("Grant office access", lambda: self.set_role("office")))
-        self.install_btn = button("Enable Android access", self.install_android, "primary",
-                                  "Install or update the secure Data API layer in Supabase")
-        abar.addWidget(self.install_btn)
         al.addLayout(abar)
         self.accounts = make_table()
         self.accounts.setMinimumHeight(150)
@@ -169,10 +175,8 @@ class MobileTab(QWidget):
         pl.addWidget(self.qr, 0, Qt.AlignmentFlag.AlignTop)
         right = QVBoxLayout()
         right.addWidget(label("Connect a phone", "sectionTitle"))
-        steps = label("1. Install the Fleet Manager Android app.  2. On its sign-in screen tap <b>Scan QR code</b> "
-                      "and photograph this code (or paste the text code below).  3. Sign in or request an "
-                      "account, then grant it office access above. Phones always connect to this company's "
-                      "shared database; the code holds only the server address and its public key.", "muted")
+        steps = label("On the phone's sign-in screen tap <b>Scan QR code</b> and point it at this code (or paste the "
+                      "text below). Then grant the new account office access above.", "muted")
         steps.setWordWrap(True)
         steps.setTextFormat(Qt.TextFormat.RichText)
         right.addWidget(steps)
@@ -267,13 +271,19 @@ class MobileTab(QWidget):
         self._render_steps()
 
     def _render_steps(self) -> None:
+        """Only the steps still to do are listed; finished ones collapse into the 'n of 5 done' count."""
+        done = sum(1 for ok, _, _ in self._steps if ok)
+        total = len(self._steps)
+        self.progress.setText(f"·  setup {done} of {total} done" if done < total else "·  ready")
         lines = []
         for ok, title, fix in self._steps:
-            mark, col = (("…", "#94a3b8") if ok is None else ("✓", "#4ade80") if ok else ("✗", "#f87171"))
-            lines.append(f"<span style='color:{col}; font-weight:700'>{mark}</span>&nbsp; <b>{title}</b>"
-                         + ("" if ok else f"<br><span style='color:#8a9bb3'>&nbsp;&nbsp;&nbsp;&nbsp;{fix}</span>"))
-        done = sum(1 for ok, _, _ in self._steps if ok)
-        self.android_state.setText(f"<b>Phone setup: {done} of {len(self._steps)} done</b><br>" + "<br>".join(lines))
+            if ok:
+                continue
+            mark, col = ("…", "#94a3b8") if ok is None else ("○", "#fbbf24")
+            lines.append(f"<span style='color:{col}; font-weight:700'>{mark}</span>&nbsp; "
+                         f"<span style='color:#e6edf7'>{title}</span> <span style='color:#8a9bb3'>— {fix}</span>")
+        self.android_state.setText("<br>".join(lines))
+        self.android_state.setVisible(bool(lines))
 
     def install_android(self) -> None:
         try:

@@ -1,8 +1,11 @@
+from pathlib import Path
+
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QDialog, QFormLayout, QFrame, QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
 
 from ..auth import MIN_PASSWORD, authenticate, create_user, password_problem
-from ..config import APP_NAME, APP_VERSION
+from ..config import APP_DEVELOPER, APP_NAME, APP_VERSION
 from ..database import Database, Row
 from .common import button, label
 
@@ -11,32 +14,81 @@ MAX_ATTEMPTS = 5
 LOCKOUT_SECONDS = 30
 
 
-def _card(parent: QDialog) -> tuple[QVBoxLayout, QFrame]:
-    parent.setMinimumWidth(440)
-    outer = QVBoxLayout(parent)
-    outer.setContentsMargins(28, 26, 28, 24)
-    outer.setSpacing(6)
-    outer.addWidget(label("◆  " + APP_NAME, "brand"))
-    outer.addWidget(label(f"FLEET OPERATIONS SUITE · v{APP_VERSION}", "brandSub"))
-    outer.addSpacing(12)
-    card = QFrame()
-    card.setObjectName("panel")
-    outer.addWidget(card)
-    return outer, card
+ICON = Path(__file__).resolve().parents[1] / "assets" / "icon.png"
 
 
-def _form(card: QFrame) -> QFormLayout:
-    f = QFormLayout(card)
-    f.setContentsMargins(18, 16, 18, 16)
-    f.setVerticalSpacing(10)
-    f.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-    return f
+def _shell(dlg: QDialog, title: str, subtitle: str) -> QVBoxLayout:
+    """Centred single column: logo, title, subtitle; returns the layout to add the fields to."""
+    dlg.setObjectName("login")
+    dlg.setFixedWidth(420)
+    outer = QVBoxLayout(dlg)
+    outer.setContentsMargins(44, 40, 44, 22)
+    outer.setSpacing(0)
+    logo = QLabel()
+    logo.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+    pix = QPixmap(str(ICON))
+    if not pix.isNull():
+        logo.setPixmap(pix.scaled(56, 56, Qt.AspectRatioMode.KeepAspectRatio,
+                                  Qt.TransformationMode.SmoothTransformation))
+    outer.addWidget(logo)
+    outer.addSpacing(16)
+    head = label(title, "loginTitle")
+    head.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+    head.setWordWrap(True)
+    outer.addWidget(head)
+    outer.addSpacing(4)
+    sub = label(subtitle, "muted")
+    sub.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+    sub.setWordWrap(True)
+    outer.addWidget(sub)
+    outer.addSpacing(26)
+    return outer
+
+
+def _field(lay: QVBoxLayout, text: str, w: QWidget) -> QWidget:
+    lay.addWidget(label(text, "fieldLabel"))
+    lay.addSpacing(5)
+    w.setMinimumHeight(38)
+    lay.addWidget(w)
+    lay.addSpacing(14)
+    return w
+
+
+def _error(lay: QVBoxLayout) -> QLabel:
+    err = label("", "loginError")
+    err.setWordWrap(True)
+    err.hide()
+    lay.addWidget(err)
+    return err
+
+
+def _footer(dlg: QDialog, lay: QVBoxLayout, db: Database, change: object) -> None:
+    lay.addSpacing(22)
+    line = QFrame()
+    line.setObjectName("loginRule")
+    line.setFixedHeight(1)
+    lay.addWidget(line)
+    lay.addSpacing(10)
+    foot = QHBoxLayout()
+    kind = "Local database" if db.kind == "sqlite" else "Cloud database"
+    where = button(f"{kind}  ·  Change", change, "link", db.label())
+    foot.addWidget(where)
+    foot.addStretch(1)
+    credit = label(f"v{APP_VERSION}  ·  {APP_DEVELOPER}", "faint")
+    credit.setToolTip(f"{APP_NAME} by {APP_DEVELOPER}")
+    foot.addWidget(credit)
+    lay.addLayout(foot)
 
 
 def _password() -> QLineEdit:
     le = QLineEdit()
     le.setEchoMode(QLineEdit.EchoMode.Password)
     return le
+
+
+def _say(err: QLabel, text: str) -> None:
+    err.setText(text)
+    err.setVisible(bool(text))
 
 
 class LoginDialog(QDialog):
@@ -47,28 +99,23 @@ class LoginDialog(QDialog):
         self.failures = 0
         company = db.company()["name"]
         self.setWindowTitle(f"Sign in - {company or APP_NAME}")
-        outer, card = _card(self)
-        form = _form(card)
-        form.addRow(label(f"Sign in to {company}" if company else "Sign in", "sectionTitle"))
-        self.username = QLineEdit()
-        self.username.setPlaceholderText("Username")
-        self.password = _password()
-        self.password.setPlaceholderText("Password")
-        form.addRow("Username", self.username)
-        form.addRow("Password", self.password)
-        self.error = label("", "muted")
-        self.error.setStyleSheet("color: #f87171;")
-        self.error.setWordWrap(True)
-        form.addRow(self.error)
+        lay = _shell(self, company or APP_NAME, "Sign in to continue")
+        self.username = _field(lay, "Username", QLineEdit())
+        self.password = _field(lay, "Password", _password())
+        self.error = _error(lay)
+        lay.addSpacing(6)
         self.sign_in = button("Sign in", self._try, "primary")
+        self.sign_in.setObjectName("bigButton")
         self.sign_in.setDefault(True)
-        form.addRow(self.sign_in)
-        foot = QHBoxLayout()
-        foot.addWidget(label("Forgotten password? Ask an administrator.", "muted"), 1)
-        foot.addWidget(button("Change database...", self._change_db, "ghost", db.label()))
-        outer.addLayout(foot)
+        lay.addWidget(self.sign_in)
+        lay.addSpacing(10)
+        hint = label("Forgot your password? Ask an administrator.", "faint")
+        hint.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        lay.addWidget(hint)
+        _footer(self, lay, db, self._change_db)
         self.username.returnPressed.connect(self.password.setFocus)
         self.password.returnPressed.connect(self._try)
+        self.username.setFocus()
 
     def _change_db(self) -> None:
         from .connection import ConnectionDialog
@@ -88,14 +135,14 @@ class LoginDialog(QDialog):
         if self.failures >= MAX_ATTEMPTS:
             self.failures = 0
             self.sign_in.setEnabled(False)
-            self.error.setText(f"Too many failed attempts. Try again in {LOCKOUT_SECONDS} seconds.")
+            _say(self.error, f"Too many failed attempts. Try again in {LOCKOUT_SECONDS} seconds.")
             QTimer.singleShot(LOCKOUT_SECONDS * 1000, self._unlock)
         else:
-            self.error.setText("Incorrect username or password, or the account is disabled.")
+            _say(self.error, "Incorrect username or password.")
 
     def _unlock(self) -> None:
         self.sign_in.setEnabled(True)
-        self.error.setText("")
+        _say(self.error, "")
 
 
 class SetupDialog(QDialog):
@@ -106,34 +153,22 @@ class SetupDialog(QDialog):
         self.db = db
         self.user: Row | None = None
         self.setWindowTitle(f"Welcome to {APP_NAME}")
-        outer, card = _card(self)
-        form = _form(card)
-        form.addRow(label("Set up your workspace", "sectionTitle"))
-        intro = label("Create the administrator account. You can add more users and complete the company "
-                      "profile (address, logo) later under Settings.", "muted")
-        intro.setWordWrap(True)
-        form.addRow(intro)
-        self.company = QLineEdit(db.company()["name"])
+        lay = _shell(self, f"Welcome to {APP_NAME}", "Create the administrator account. You can add users and "
+                                                      "the company address and logo later in Settings.")
+        self.company = _field(lay, "Company name", QLineEdit(db.company()["name"]))
         self.company.setPlaceholderText("Shown on reports and printed forms")
-        self.full_name = QLineEdit()
-        self.username = QLineEdit()
-        self.password = _password()
+        self.full_name = _field(lay, "Your full name", QLineEdit())
+        self.username = _field(lay, "Username", QLineEdit())
+        self.password = _field(lay, "Password", _password())
         self.password.setPlaceholderText(f"At least {MIN_PASSWORD} characters, letters and numbers")
-        self.confirm = _password()
-        for text, w in (("Company name", self.company), ("Your full name", self.full_name),
-                        ("Username", self.username), ("Password", self.password), ("Confirm password", self.confirm)):
-            form.addRow(text, w)
-        self.error = label("", "muted")
-        self.error.setStyleSheet("color: #f87171;")
-        self.error.setWordWrap(True)
-        form.addRow(self.error)
+        self.confirm = _field(lay, "Confirm password", _password())
+        self.error = _error(lay)
+        lay.addSpacing(6)
         create = button("Create account and sign in", self._create, "primary")
+        create.setObjectName("bigButton")
         create.setDefault(True)
-        form.addRow(create)
-        foot = QHBoxLayout()
-        foot.addWidget(label(f"Database: {db.label()}", "muted"), 1)
-        foot.addWidget(button("Change...", self._change_db, "ghost"))
-        outer.addLayout(foot)
+        lay.addWidget(create)
+        _footer(self, lay, db, self._change_db)
 
     def _change_db(self) -> None:
         from .connection import ConnectionDialog
@@ -142,11 +177,11 @@ class SetupDialog(QDialog):
 
     def _create(self) -> None:
         if not all(w.text().strip() for w in (self.company, self.full_name, self.username)):
-            self.error.setText("Company name, full name and username are required.")
+            _say(self.error, "Company name, full name and username are required.")
             return
         problem = password_problem(self.password.text(), self.confirm.text())
         if problem:
-            self.error.setText(problem)
+            _say(self.error, problem)
             return
         self.db.set_setting("company_name", self.company.text().strip())
         create_user(self.db, self.username.text(), self.full_name.text(), self.password.text(), "Admin")

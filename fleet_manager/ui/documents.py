@@ -12,7 +12,7 @@ from ..config import DOC_ENTITIES, DOC_TYPES, DOC_WARN_DAYS
 from ..database import Database, Row
 from ..documents import DocumentError, add_file, content, for_entity, human_size, owner_label
 from .responsive import FlowLayout, ResponsiveGrid, fit_to_screen
-from .common import StatCard, button, fill_table, label, make_table
+from .common import StatCard, button, fill_table, label, make_table, more_button
 
 OWNER_SQL = {
     "driver": "SELECT id, name AS label FROM drivers ORDER BY name",
@@ -308,15 +308,10 @@ class DocumentsTab(QWidget):
         bar.addWidget(self.owner_filter)
         bar.addWidget(self.expiring)
         bar.addWidget(self.count)
-        actions = FlowLayout()
-        actions.addWidget(label("Files are stored inside the database, so every computer connected to it sees them. "
-                                "Double-click to open.", "muted"))
-        actions.addStretch(1)
-        actions.addWidget(button("Delete", self.delete, "danger"))
-        actions.addWidget(button("Edit details", self.edit))
-        actions.addWidget(button("Save as...", self.save_as, "ghost"))
-        actions.addWidget(button("Open", self.open, "ghost"))
-        actions.addWidget(button("+  Upload document", self.add, "primary"))
+        bar.addSpacing(8)
+        bar.addWidget(more_button([("Open", self.open), ("Edit details", self.edit), ("Save as...", self.save_as),
+                                   ("Delete", self.delete)]))
+        bar.addWidget(button("+  Upload document", self.add, "primary"))
         self.table = make_table()
         self.table.setMinimumHeight(260)
         self.table.doubleClicked.connect(lambda *_: self.open())
@@ -325,7 +320,6 @@ class DocumentsTab(QWidget):
         lay.setSpacing(12)
         lay.addWidget(cards)
         lay.addLayout(bar)
-        lay.addLayout(actions)
         lay.addWidget(self.table, 1)
 
     def refresh(self) -> None:

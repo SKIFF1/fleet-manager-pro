@@ -4,7 +4,7 @@ from typing import Any, Callable, Sequence
 
 from PySide6.QtCore import QDate, Qt
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QDoubleSpinBox,
+from PySide6.QtWidgets import (QAbstractItemView, QMenu, QToolButton, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QMessageBox, QPushButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
@@ -37,6 +37,42 @@ def button(text: str, fn: Callable[[], Any] | None = None, variant: str = "", ti
     return b
 
 
+def more_button(items: Sequence[tuple[str, Callable[[], Any]] | None], text: str = "More") -> QToolButton:
+    """'More ▾' button holding the less frequent actions of a page; None in `items` is a separator.
+    Actions whose label starts with 'Delete' or 'Remove' are listed last, after a separator."""
+    b = QToolButton()
+    b.setText(f"{text}  ▾")
+    b.setObjectName("more")
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+    menu = QMenu(b)
+    b.setMenu(menu)
+    for it in items:
+        add_menu_item(b, it)
+    return b
+
+
+def add_menu_item(b: QToolButton, item: tuple[str, Callable[[], Any]] | None) -> None:
+    menu = b.menu()
+    if item is None:
+        menu.addSeparator()
+        return
+    text, fn = item
+    acts = menu.actions()
+    danger = [a for a in acts if a.text().startswith(("Delete", "Remove"))]
+    a = menu.addAction(text)
+    a.triggered.connect(lambda *_: fn())
+    if danger and not text.startswith(("Delete", "Remove")):  # keep destructive actions at the bottom
+        menu.removeAction(a)
+        before = danger[0]
+        idx = acts.index(before)
+        if idx > 0 and acts[idx - 1].isSeparator():
+            before = acts[idx - 1]
+        menu.insertAction(before, a)
+    elif text.startswith(("Delete", "Remove")) and acts and not danger and not acts[-1].isSeparator():
+        menu.insertSeparator(a)
+
+
 def label(text: str = "", name: str = "") -> QLabel:
     lbl = QLabel(text)
     if name:
@@ -51,27 +87,20 @@ def chip(text: str, tone: str | None = None) -> str:
 
 
 class StatCard(QFrame):
-    """KPI tile: title, big value, optional hint line and accent stripe."""
+    """KPI tile: small title, big value and an optional hint line. One calm style for every tile."""
 
     def __init__(self, title: str, tone: str = "accent") -> None:
         super().__init__()
         self.setObjectName("card")
-        self.setMinimumHeight(96)
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 14, 0)
-        stripe = QFrame()
-        stripe.setFixedWidth(4)
-        stripe.setStyleSheet(f"background-color: {C.get(tone, C['accent'])}; border-radius: 2px;")
-        body = QVBoxLayout()
-        body.setContentsMargins(10, 12, 0, 12)
+        self.setMinimumHeight(88)
+        body = QVBoxLayout(self)
+        body.setContentsMargins(16, 12, 16, 12)
         body.setSpacing(2)
-        body.addWidget(label(title.upper(), "cardTitle"))
+        body.addWidget(label(title, "cardTitle"))
         self.value = label("-", "cardValue")
         self.hint = label("", "cardHint")
         body.addWidget(self.value)
         body.addWidget(self.hint)
-        lay.addWidget(stripe)
-        lay.addLayout(body, 1)
 
     def set(self, value: str, hint: str = "") -> None:
         self.value.setText(value)
@@ -279,9 +308,9 @@ class CrudTab(QWidget):
         bar.addWidget(self.search, 1)
         bar.addWidget(self.count)
         bar.addSpacing(8)
-        bar.addWidget(button("Export CSV", lambda: export_table_csv(self, self.table, table), "ghost"))
-        bar.addWidget(button("Delete", self.delete, "danger"))
-        bar.addWidget(button("Edit", self.edit))
+        self.more = more_button([("Edit", self.edit), ("Export CSV", lambda: export_table_csv(self, self.table, table)),
+                                 ("Delete", self.delete)])
+        bar.addWidget(self.more)
         self.bar = bar
         bar.addWidget(button(f"+  New {title.lower()}", self.add, "primary"))
         self.table = make_table()
@@ -311,8 +340,8 @@ class CrudTab(QWidget):
         self.count.setText(f"{shown} of {self.table.rowCount()}")
 
     def add_action(self, text: str, fn: Callable[[], Any], tip: str = "") -> None:
-        """Extra toolbar button, placed before the primary 'New' button."""
-        self.bar.insertWidget(self.bar.count() - 1, button(text, fn, tip=tip))
+        """Extra action for the selected row, listed in the page's 'More' menu."""
+        add_menu_item(self.more, (text, fn))
 
     def selected_id(self) -> int | None:
         return self._selected()

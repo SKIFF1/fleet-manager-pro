@@ -76,7 +76,8 @@ def smoke_test(report: str) -> int:
         __import__("psycopg")  # the PostgreSQL driver must be bundled
         lines.append("psycopg ok")
         from .android_access import SQL_FILE  # data files the exe needs at run time
-        for needed in (SQL_FILE, ICON):
+        from .ui.whatsnew import CHANGELOG
+        for needed in (SQL_FILE, ICON, CHANGELOG):
             if not needed.is_file():
                 raise FileNotFoundError(f"not bundled: {needed}")
         lines.append("data files ok")
