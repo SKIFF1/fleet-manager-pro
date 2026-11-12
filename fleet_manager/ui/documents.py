@@ -287,6 +287,102 @@ class DocumentsDialog(QDialog):
         lay.addWidget(box)
 
 
+class TripDocumentsDialog(QDialog):
+    """Everything that belongs with one trip in one list: the dispatch's files, trip sheet, fuel receipts on the
+    way, and the truck's and driver's papers, with what is missing shown in red."""
+
+    def __init__(self, db: Database, dispatch_id: int, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.db, self.dispatch_id = db, dispatch_id
+        d = db.one("""SELECT d.ref, d.date, d.status, v.reg, dr.name AS driver FROM dispatches d
+                      JOIN vehicles v ON v.id=d.vehicle_id JOIN drivers dr ON dr.id=d.driver_id WHERE d.id=?""",
+                   (dispatch_id,)) or {}
+        self.ref = d.get("ref", "")
+        self.setWindowTitle(f"Trip documents - {self.ref}")
+        fit_to_screen(self, 980, 520)
+        self.summary = label("", "muted")
+        self.table = make_table()
+        self.table.doubleClicked.connect(lambda *_: self._open())
+        head = FlowLayout()
+        head.addWidget(label(f"{self.ref} · {d.get('reg', '')} · {d.get('driver', '')} · {d.get('date', '')} · "
+                             f"{d.get('status', '')}", "sectionTitle"))
+        head.addStretch(1)
+        head.addWidget(button("Open", self._open, "ghost"))
+        head.addWidget(button("Save all to folder...", self._save_all, "ghost"))
+        head.addWidget(button("+  Attach to trip", self._attach))
+        box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        box.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addLayout(head)
+        lay.addWidget(self.summary)
+        lay.addWidget(self.table, 1)
+        lay.addWidget(box)
+        self.refresh()
+
+    def refresh(self) -> None:
+        from ..documents import trip_documents
+        self.rows = trip_documents(self.db, self.dispatch_id)
+        fill_table(self.table, ["id", "Group", "Type", "Title", "Details", "Expiry", "Uploaded by", "Uploaded"],
+                   [[r["id"] or "", r["group"], r["doc_type"], r["title"], r["detail"], r["expiry_date"] or "",
+                     r["uploaded_by"], r["uploaded_at"]] for r in self.rows])
+        self.table.setColumnHidden(0, True)
+        for i, r in enumerate(self.rows):
+            bad = r["missing"] or "expired" in r["detail"]
+            if bad:
+                for c in range(1, self.table.columnCount()):
+                    it = self.table.item(i, c)
+                    if it:
+                        it.setForeground(Qt.GlobalColor.red)
+        have = sum(1 for r in self.rows if not r["missing"])
+        gaps = [r for r in self.rows if r["missing"]]
+        self.summary.setText(f"{have} document{'s' if have != 1 else ''} on file" +
+                             (f" · {len(gaps)} missing: " + ", ".join(sorted({r['doc_type'] for r in gaps}))
+                              if gaps else " · nothing missing"))
+
+    def _row(self) -> Row | None:
+        sel = self.table.selectionModel().selectedRows()
+        return self.rows[sel[0].row()] if sel else None
+
+    def _open(self) -> None:
+        r = self._row()
+        if r is None:
+            QMessageBox.information(self, "Trip documents", "Select a document first.")
+        elif r["id"] is None:
+            QMessageBox.information(self, "Trip documents", f"No {r['doc_type'].lower()} has been uploaded yet "
+                                                             f"({r['detail']}).")
+        else:
+            open_document(self, self.db, r["id"])
+
+    def _attach(self) -> None:
+        if upload(self, self.db, entity_type="dispatch", entity_id=self.dispatch_id, doc_type="Delivery note / POD",
+                  lock_owner=True):
+            self.refresh()
+
+    def _save_all(self) -> None:
+        files = [r for r in self.rows if r["id"] is not None]
+        if not files:
+            QMessageBox.information(self, "Trip documents", "There are no files to save yet.")
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Save all trip documents to")
+        if not folder:
+            return
+        out = Path(folder) / self.ref
+        out.mkdir(parents=True, exist_ok=True)
+        saved, failed = 0, []
+        for n, r in enumerate(files, start=1):
+            try:
+                name, data = content(self.db, r["id"])
+            except DocumentError as exc:
+                failed.append(f"{r['title']}: {exc}")
+                continue
+            safe = "".join(ch if ch.isalnum() or ch in " ._-()" else "_" for ch in (name or r["title"]))
+            (out / f"{n:02d} {r['group']} - {safe}").write_bytes(data)
+            saved += 1
+        QMessageBox.information(self, "Trip documents", f"Saved {saved} file{'s' if saved != 1 else ''} to {out}" +
+                                ("\n\nNot saved:\n" + "\n".join(failed) if failed else ""))
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(out)))
+
+
 class DocumentsTab(QWidget):
     """Every stored document: driver licences and IDs, vehicle papers, receipts, checklists, dispatch paperwork."""
 

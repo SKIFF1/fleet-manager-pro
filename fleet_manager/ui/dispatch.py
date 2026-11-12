@@ -13,7 +13,7 @@ from ..database import Database, IntegrityError, Row, haversine_km
 from ..records import _dispatch_ref
 from .responsive import FlowLayout, ResponsiveGrid, fit_to_screen
 from .common import button, export_table_csv, fill_table, label, make_table, more_button
-from .documents import DocumentsPanel
+from .documents import DocumentsPanel, TripDocumentsDialog
 from .pre_dispatch import CHECKLISTS
 from .printing import build_document, print_preview, table_html, view_pdf
 
@@ -614,6 +614,9 @@ class DispatchesTab(QWidget):
         bar.addWidget(self.complete_btn)
         bar.addWidget(button("Trip summary", self.trip_summary, "ghost",
                              "One-page PDF of the trip: details, KPIs, deliveries, costing, checks and documents"))
+        bar.addWidget(button("Trip documents", self.trip_documents, "ghost",
+                             "Every document for the trip in one list: waybill, POD, trip sheet, fuel receipts, "
+                             "truck and driver papers, and what is missing"))
         bar.addWidget(more_button([
             ("Open dispatch form", self.edit), ("Pre-dispatch checklist", self._checklist),
             ("Print dispatch note", self.print_note), None,
@@ -685,6 +688,12 @@ class DispatchesTab(QWidget):
         for b, on in ((self.start_btn, st == "Planned"), (self.complete_btn, st == "In transit")):
             b.setEnabled(on)
             b.setVisible(on)
+
+    def trip_documents(self) -> None:
+        did = self.selected_id()
+        if did:
+            TripDocumentsDialog(self.db, did, self).exec()
+            self.refresh()  # attachments change the Docs column
 
     def add(self) -> None:
         if DispatchDialog(self.db, self.validate, None, self).exec() == QDialog.DialogCode.Accepted:

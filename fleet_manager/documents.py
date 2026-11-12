@@ -137,3 +137,69 @@ def owner_label(db: Database, entity_type: str, entity_id: int | None) -> str:
 
 def human_size(n: int) -> str:
     return f"{n / 1024 / 1024:.1f} MB" if n >= 1024 * 1024 else f"{max(n, 1) / 1024:.0f} KB"
+
+
+def trip_documents(db: Database, dispatch_id: int) -> list[Row]:
+    """Every document that belongs with one trip, in one list, plus the ones that should be there and are not.
+
+    Groups: Trip (the dispatch's own files: waybill, POD, permits...), Trip sheet, Fuel (fills of the truck from
+    departure to completion), Truck and Driver (licence, insurance, COF, medical: as on the trip date).
+    Keys: group, id (None when missing), doc_type, title, detail, expiry_date, uploaded_by, uploaded_at, missing.
+    """
+    d = db.one("SELECT * FROM dispatches WHERE id=?", (dispatch_id,))
+    if not d:
+        return []
+    start = d["date"]
+    end = (d["completed_at"] or "")[:10] or (date.today().isoformat() if d["status"] == "In transit" else start)
+    end = max(end, start)
+    sheets = [r["id"] for r in db.q("SELECT id FROM trip_sheets WHERE dispatch_id=?", (dispatch_id,))]
+    fills = db.q("SELECT id, date, litres, station FROM fuel_logs WHERE vehicle_id=? AND date BETWEEN ? AND ? "
+                 "ORDER BY date, id", (d["vehicle_id"], start, end))
+    fill_by_id = {f["id"]: f for f in fills}
+
+    def ids(xs: list[int]) -> str:
+        return ",".join(str(int(i)) for i in xs) or "NULL"
+
+    docs = db.q(
+        f"""SELECT id, title, doc_type, entity_type, entity_id, filename, size_bytes, expiry_date, uploaded_by,
+                   uploaded_at FROM documents
+            WHERE (entity_type='dispatch' AND entity_id=?)
+               OR (entity_type='trip' AND entity_id IN ({ids(sheets)}))
+               OR (entity_type='fuel' AND entity_id IN ({ids(list(fill_by_id))}))
+               OR (entity_type='vehicle' AND entity_id=?) OR (entity_type='driver' AND entity_id=?)
+            ORDER BY uploaded_at, id""",
+        (dispatch_id, d["vehicle_id"], d["driver_id"]))
+    group = {"dispatch": "Trip", "trip": "Trip sheet", "fuel": "Fuel", "vehicle": "Truck", "driver": "Driver"}
+    out: list[Row] = []
+    for x in docs:
+        detail = ""
+        if x["entity_type"] == "fuel":
+            f = fill_by_id[x["entity_id"]]
+            detail = f"{f['date']} · {f['litres']:,.0f} L" + (f" · {f['station']}" if f["station"] else "")
+        if x["expiry_date"] and x["entity_type"] in ("vehicle", "driver"):
+            detail = "expired before the trip" if x["expiry_date"] < start else "valid on the trip date"
+        out.append({"group": group[x["entity_type"]], "id": x["id"], "doc_type": x["doc_type"], "title": x["title"],
+                    "detail": detail, "expiry_date": x["expiry_date"], "uploaded_by": x["uploaded_by"],
+                    "uploaded_at": x["uploaded_at"], "missing": False})
+
+    def missing(grp: str, doc_type: str, detail: str) -> None:
+        out.append({"group": grp, "id": None, "doc_type": doc_type, "title": "(missing)", "detail": detail,
+                    "expiry_date": None, "uploaded_by": "", "uploaded_at": "", "missing": True})
+
+    have = {(r["group"], r["doc_type"]) for r in out}
+    if d["status"] == "Completed" and ("Trip", "Delivery note / POD") not in have:
+        missing("Trip", "Delivery note / POD", "trip completed without a signed delivery note")
+    with_pop = {x["entity_id"] for x in docs if x["entity_type"] == "fuel" and x["doc_type"] == "Fuel receipt (POP)"}
+    for f in fills:
+        if f["id"] not in with_pop:
+            missing("Fuel", "Fuel receipt (POP)", f"{f['date']} · {f['litres']:,.0f} L: no receipt")
+    records = {"vehicle": db.one("SELECT * FROM vehicles WHERE id=?", (d["vehicle_id"],)) or {},
+               "driver": db.one("SELECT * FROM drivers WHERE id=?", (d["driver_id"],)) or {}}
+    for (kind, col), t in RECORD_DOCS.items():
+        if (group[kind], t) not in have:
+            exp = records[kind].get(col)
+            missing(group[kind], t, (f"no file; record expiry {exp}" + (" (expired before the trip)" if exp < start
+                                                                        else "")) if exp else "no file, no expiry date")
+    order = {"Trip": 0, "Trip sheet": 1, "Fuel": 2, "Truck": 3, "Driver": 4}
+    out.sort(key=lambda r: (order[r["group"]], r["missing"]))
+    return out
