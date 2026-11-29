@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fleetmanagerpro.office.data.Check
+import com.fleetmanagerpro.office.data.DEMAND_TYPES
 import com.fleetmanagerpro.office.data.Dispatch
 import com.fleetmanagerpro.office.data.Line
 import com.fleetmanagerpro.office.data.PRODUCTS
@@ -126,7 +127,7 @@ private fun DispatchList(model: AppModel, selected: Int?, onOpen: (Int) -> Unit,
     val state = rememberLoad(model, "dispatches") { model.repo.dispatches() }
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            OutlinedTextField(search, { search = it }, placeholder = { Text("Search ref, truck, driver, route") },
+            OutlinedTextField(search, { search = it }, placeholder = { Text("Search ref, requester, truck, driver, route") },
                 singleLine = true, modifier = Modifier.fillMaxWidth().padding(12.dp, 8.dp, 12.dp, 0.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -143,7 +144,8 @@ private fun DispatchList(model: AppModel, selected: Int?, onOpen: (Int) -> Unit,
             val q = search.trim().lowercase()
             val rows = all.filter { d ->
                 (filter == null || d.status == filter || (filter == "Open" && d.status in listOf("Planned", "In transit"))) &&
-                    (q.isEmpty() || listOf(d.ref, d.reg, d.driver, d.origin, d.destination, d.product, d.customer)
+                    (q.isEmpty() || listOf(d.ref, d.reg, d.driver, d.origin, d.destination, d.product, d.customer,
+                        d.requestedBy, d.orderRef)
                         .any { it.lowercase().contains(q) })
             }
             if (rows.isEmpty()) Empty("No dispatches")
@@ -174,7 +176,9 @@ private fun DispatchCard(d: Dispatch, selected: Boolean, onClick: () -> Unit) {
         Text("${d.reg} · ${d.driver} · ${d.date}", color = Palette.muted, fontSize = 13.sp, maxLines = 1,
             overflow = TextOverflow.Ellipsis)
         Text("${d.origin} → ${d.destination}", maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("${fmt(d.tonnage, 2)} t · ${d.product} · ${d.lineCount} line(s) · checks ${d.checksDone}/21" +
+        if (d.requestedBy.isNotBlank()) Text("For ${d.requestedBy}" + if (d.orderRef.isNotBlank()) " · ${d.orderRef}" else "",
+            color = Palette.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("${fmt(d.tonnage, 2)} t" + (d.loadedT?.let { " (loaded ${fmt(it, 2)} t)" } ?: "") + " · ${d.product} · ${d.lineCount} line(s) · checks ${d.checksDone}/21" +
             if (d.checkFails > 0) " · ${d.checkFails} defect(s)" else "",
             color = if (d.checkFails > 0) Palette.bad else Palette.muted, fontSize = 12.sp)
     }
@@ -221,11 +225,23 @@ private fun DispatchDetail(model: AppModel, id: Int, onBack: (() -> Unit)?, onEd
             if (d.completedBy.isNotBlank()) Text("Completed by ${d.completedBy} at ${d.completedAt}", color = Palette.ok)
             if (d.notes.isNotBlank()) Text(d.notes, color = Palette.muted)
         }
-        Panel(title = "Load lines (${lines.size})") {
+        if (d.requestedBy.isNotBlank() || d.orderRef.isNotBlank()) Panel(title = "Demand") {
+            AdaptiveGrid(listOf(
+                { m -> KeyValue("Requested by", d.requestedBy, m) }, { m -> KeyValue("Type", d.demandType, m) },
+                { m -> KeyValue("Contact", d.requesterContact, m) }, { m -> KeyValue("Order / PO", d.orderRef, m) },
+                { m -> KeyValue("Required by", d.requiredDate, m) },
+            ), minItemWidth = 140.dp)
+        }
+        Panel(title = "Load lines (${lines.size})" + (d.loadedT?.let { " · loaded ${fmt(it, 3)} of ${fmt(d.tonnage, 3)} t" } ?: "")) {
             lines.forEachIndexed { i, l ->
                 Row {
                     Text("${i + 1}. ${l.product}", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     Text("${fmt(l.quantity)} ${l.unit} · ${fmt(l.weightT, 3)} t")
+                }
+                l.loadedQty?.let { q ->
+                    val diff = q - l.quantity
+                    Text("Loaded ${fmt(q)} ${l.unit}" + if (diff != 0.0) " (${if (diff > 0) "+" else ""}${fmt(diff)})" else " (as planned)",
+                        color = if (diff < 0) Palette.warn else Palette.muted, fontSize = 13.sp)
                 }
                 if (l.description.isNotBlank()) Text(l.description, color = Palette.muted, fontSize = 13.sp)
             }
@@ -247,10 +263,9 @@ private fun DispatchDetail(model: AppModel, id: Int, onBack: (() -> Unit)?, onEd
             }
         }
     }
-    if (confirmStart) Confirm("Start trip", "No load goes out before the checklist: every item OK, no open defect " +
-        "and the driver's countersign (Checklist screen). Start the trip now?", "Start trip", onConfirm = {
-        model.run({ model.message("Trip started"); model.changed() }) { model.repo.startTrip(id) }
-    }, onDismiss = { confirmStart = false })
+    if (confirmStart) state.data?.let { (d, lines) ->
+        LoadedDialog(model, d, lines) { confirmStart = false }
+    }
     if (completing) state.data?.first?.let { d -> CompleteTripDialog(model, d) { completing = false } }
 }
 
@@ -313,9 +328,70 @@ private fun CompleteTripDialog(model: AppModel, d: Dispatch, onClose: () -> Unit
     )
 }
 
+/**
+ * Start trip: what really went on the truck, per load line, against the plan. Saved first, then the trip starts
+ * (the server refuses the start while the checklist or the driver's countersign is missing).
+ */
+@Composable
+private fun LoadedDialog(model: AppModel, d: Dispatch, lines: List<Line>, onClose: () -> Unit) {
+    val qty = remember { mutableStateListOf<Double>().apply { addAll(lines.map { it.loadedQty ?: it.quantity }) } }
+    val weight = remember { mutableStateListOf<Double>().apply { addAll(lines.map { it.loadedWeightT ?: it.weightT }) } }
+    var busy by remember { mutableStateOf(false) }
+    val planned = lines.sumOf { it.weightT }
+    val loaded = weight.sum()
+    val over = d.capacity > 0 && loaded > d.capacity
+    AlertDialog(
+        onDismissRequest = { if (!busy) onClose() }, containerColor = Palette.panel,
+        title = { Text("Start trip ${d.ref}") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("No load goes out before the checklist: every item OK, no open defect and the driver's " +
+                    "countersign. Enter what really went on the truck.", color = Palette.muted, fontSize = 13.sp)
+                lines.forEachIndexed { i, l ->
+                    Text("${i + 1}. ${l.product} · planned ${fmt(l.quantity)} ${l.unit}", fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NumberField("Loaded", qty[i], { v ->
+                            qty[i] = v
+                            weight[i] = l.loadedWeightFor(v, weight[i])
+                        }, Modifier.weight(1f), l.unit)
+                        if (l.unit != "t" && l.unit != "kg")
+                            NumberField("Weight", weight[i], { weight[i] = it }, Modifier.weight(1f), "t")
+                    }
+                    val diff = qty[i] - l.quantity
+                    if (diff != 0.0) Text("${if (diff > 0) "Over" else "Short"} by ${fmt(kotlin.math.abs(diff))} ${l.unit}",
+                        color = Palette.warn, fontSize = 12.sp)
+                }
+                TextButton(onClick = {
+                    lines.forEachIndexed { i, l -> qty[i] = l.quantity; weight[i] = l.weightT }
+                }) { Text("Same as plan") }
+                Text("Planned ${fmt(planned, 3)} t · loaded ${fmt(loaded, 3)} t" +
+                    if (over) " · over the ${fmt(d.capacity)} t capacity" else "",
+                    color = if (over || loaded < planned) Palette.warn else Palette.ok, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        confirmButton = {
+            Button(enabled = !busy, onClick = {
+                busy = true
+                model.run({ model.message("Trip ${d.ref} started"); model.changed(); onClose() }) {
+                    try {
+                        if (lines.isNotEmpty()) model.repo.recordLoaded(d.id, lines.mapIndexed { i, l ->
+                            Triple(if (l.lineNo > 0) l.lineNo else i + 1, qty[i], weight[i])
+                        })
+                        model.repo.startTrip(d.id)
+                    } finally {
+                        busy = false
+                    }
+                }
+            }) { Text(if (busy) "Starting..." else "Save and start trip") }
+        },
+        dismissButton = { TextButton(onClick = onClose, enabled = !busy) { Text("Cancel") } },
+    )
+}
+
 @Composable
 private fun DispatchForm(model: AppModel, id: Int?, onClose: (Int?) -> Unit) {
     val refs = rememberLoad(model, "form-refs") { model.repo.vehicles() to model.repo.drivers() }
+    val requesters = rememberLoad(model, "form-requesters") { model.repo.requesters() }
     val existing = rememberLoad(model, "form-$id") { id?.let { model.repo.dispatch(it) to model.repo.lines(it) } }
     BackHandler { onClose(null) }
     val data = refs.data
@@ -338,6 +414,13 @@ private fun DispatchForm(model: AppModel, id: Int?, onClose: (Int?) -> Unit) {
     var tolls by remember { mutableStateOf(d?.tollCost ?: 0.0) }
     var other by remember { mutableStateOf(d?.otherCost ?: 0.0) }
     var notes by remember { mutableStateOf(d?.notes ?: "") }
+    var demandType by remember { mutableStateOf(d?.demandType ?: "") }
+    var requestedBy by remember { mutableStateOf(d?.requestedBy ?: "") }
+    var requesterContact by remember { mutableStateOf(d?.requesterContact ?: "") }
+    var orderRef by remember { mutableStateOf(d?.orderRef ?: "") }
+    var requiredDate by remember { mutableStateOf(d?.requiredDate ?: "") }
+    // a new dispatch follows the truck's regular driver until a driver is picked by hand
+    var driverByHand by remember { mutableStateOf(d != null) }
     val lines = remember { mutableStateListOf<Line>().apply { addAll(existing.data?.second?.ifEmpty { null } ?: listOf(Line())) } }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -353,6 +436,8 @@ private fun DispatchForm(model: AppModel, id: Int?, onClose: (Int?) -> Unit) {
                 error = when {
                     ref.isBlank() || vehicle == null || driver == null -> "Dispatch ref, truck and driver are required."
                     lines.any { it.product.isBlank() } -> "Every load line needs a product."
+                    requiredDate.isNotBlank() && !Regex("""\d{4}-\d{2}-\d{2}""").matches(requiredDate) ->
+                        "Required by: use YYYY-MM-DD, or leave it empty."
                     else -> null
                 }
                 if (error != null) return@Button
@@ -361,6 +446,9 @@ private fun DispatchForm(model: AppModel, id: Int?, onClose: (Int?) -> Unit) {
                     .put("driver_id", driver!!.id).put("origin", origin).put("destination", dest).put("customer", customer)
                     .put("distance_km", distance).put("revenue", revenue).put("driver_cost", driverCost)
                     .put("toll_cost", tolls).put("other_cost", other).put("notes", notes)
+                    .put("demand_type", demandType).put("requested_by", requestedBy.trim())
+                    .put("requester_contact", requesterContact.trim()).put("order_ref", orderRef.trim())
+                    .put("required_date", requiredDate.trim())
                 model.run {
                     try {
                         val saved = model.repo.saveDispatch(id, header, lines.toList())
@@ -384,12 +472,41 @@ private fun DispatchForm(model: AppModel, id: Int?, onClose: (Int?) -> Unit) {
                     { m -> OutlinedTextField(date, { date = it }, label = { Text("Date (YYYY-MM-DD)") }, singleLine = true, modifier = m) },
                     { m -> Dropdown("Truck *", vehicles.filter { it.status != "Retired" }, vehicle,
                         { "${it.reg} · ${it.model} · ${fmt(it.capacity)} t" + if (it.status != "Active") " (${it.status})" else "" },
-                        { vehicle = it }, m) },
-                    { m -> Dropdown("Driver *", drivers.filter { it.status == "Active" }, driver, { it.name }, { driver = it }, m) },
+                        { v ->
+                            vehicle = v
+                            if (!driverByHand) drivers.firstOrNull { it.id == v.regularDriverId && it.status == "Active" }
+                                ?.let { driver = it }
+                        }, m) },
+                    { m -> Dropdown("Driver *", drivers.filter { it.status == "Active" }, driver, { it.name },
+                        { driver = it; driverByHand = true }, m) },
                     { m -> OutlinedTextField(origin, { origin = it }, label = { Text("Origin") }, singleLine = true, modifier = m) },
                     { m -> OutlinedTextField(dest, { dest = it }, label = { Text("Destination") }, singleLine = true, modifier = m) },
                     { m -> OutlinedTextField(customer, { customer = it }, label = { Text("Customer") }, singleLine = true, modifier = m) },
                 ), minItemWidth = 260.dp)
+                vehicle?.let { v ->
+                    Text(if (v.regularDriver.isNotBlank()) "Regular driver of this truck: ${v.regularDriver}"
+                         else "This truck has no regular driver", color = Palette.muted, fontSize = 12.sp)
+                }
+            }
+            Panel(title = "Demand (who asked for this load)") {
+                val known = requesters.data.orEmpty()
+                AdaptiveGrid(listOf(
+                    { m -> Dropdown("Demand type", DEMAND_TYPES, demandType.ifBlank { null }, { it }, { demandType = it }, m) },
+                    { m -> OutlinedTextField(requestedBy, { requestedBy = it }, label = { Text("Requested by") },
+                        placeholder = { Text("Customer, branch or department") }, singleLine = true, modifier = m) },
+                    { m -> OutlinedTextField(requesterContact, { requesterContact = it }, label = { Text("Contact") },
+                        placeholder = { Text("Name and phone") }, singleLine = true, modifier = m) },
+                    { m -> OutlinedTextField(orderRef, { orderRef = it }, label = { Text("Order / PO ref") },
+                        singleLine = true, modifier = m) },
+                    { m -> OutlinedTextField(requiredDate, { requiredDate = it }, label = { Text("Required by (YYYY-MM-DD)") },
+                        singleLine = true, modifier = m) },
+                ), minItemWidth = 220.dp)
+                val q = requestedBy.trim().lowercase()
+                val hints = if (q.isEmpty()) emptyList() else known.filter { it.lowercase().contains(q) && it != requestedBy }.take(4)
+                if (hints.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    hints.forEach { h -> FilterChip(selected = false, onClick = { requestedBy = h }, label = { Text(h) }) }
+                }
             }
             Panel(title = "Load lines") {
                 lines.forEachIndexed { i, l ->

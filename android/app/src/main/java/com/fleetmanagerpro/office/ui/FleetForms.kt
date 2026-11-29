@@ -50,11 +50,17 @@ fun VehicleDialog(model: AppModel, id: Int?, onClose: () -> Unit) {
     var insurance by remember { mutableStateOf("") }
     var cof by remember { mutableStateOf("") }
     var status by remember { mutableStateOf(VEHICLE_STATUSES[0]) }
+    var drivers by remember { mutableStateOf<List<com.fleetmanagerpro.office.data.Driver>>(emptyList()) }
+    var regularId by remember { mutableStateOf<Int?>(null) }
+    var savedRegularId by remember { mutableStateOf<Int?>(null) }
     var loaded by remember { mutableStateOf(id == null) }
     var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { model.run { drivers = model.repo.drivers().filter { it.status == "Active" } } }
     LaunchedEffect(id) {
         if (id != null) model.run({ loaded = true }) {
             val v = model.repo.record("vehicles", id)
+            regularId = if (v.isNull("assigned_driver_id")) null else v.optInt("assigned_driver_id")
+            savedRegularId = regularId
             reg = v.text("reg"); vModel = v.text("model"); type = v.text("vehicle_type").ifBlank { type }
             capacity = v.number("capacity_t"); odometer = v.number("odometer"); depot = v.text("home_depot")
             tracker = v.text("tracker_id"); limit = v.number("speed_limit_kmh").takeIf { it > 0 } ?: 80.0
@@ -81,6 +87,10 @@ fun VehicleDialog(model: AppModel, id: Int?, onClose: () -> Unit) {
                 TextInput("Insurance expiry", insurance, { insurance = it }, "YYYY-MM-DD")
                 TextInput("Certificate of fitness expiry", cof, { cof = it }, "YYYY-MM-DD")
                 Dropdown("Status", VEHICLE_STATUSES, status, { it }, { status = it }, Modifier.fillMaxWidth())
+                // null entry = no regular driver
+                Dropdown("Regular driver", listOf<com.fleetmanagerpro.office.data.Driver?>(null) + drivers,
+                    drivers.firstOrNull { it.id == regularId }, { it?.name ?: "No regular driver" },
+                    { regularId = it?.id }, Modifier.fillMaxWidth())
                 if (id != null) Text("The odometer can only go up.", color = Palette.muted)
             }
         },
@@ -93,7 +103,10 @@ fun VehicleDialog(model: AppModel, id: Int?, onClose: () -> Unit) {
                     .put("insurance_expiry", insurance).put("cof_expiry", cof).put("status", status)
                 if (id != null) p.put("id", id)
                 model.run({ model.message(if (id == null) "Truck ${reg.trim()} added" else "Truck saved"); model.changed(); onClose() }) {
-                    try { model.repo.saveVehicle(p) } finally { busy = false }
+                    try {
+                        val vid = model.repo.saveVehicle(p)
+                        if (regularId != savedRegularId) model.repo.setRegularDriver(vid, regularId)
+                    } finally { busy = false }
                 }
             }) { Text(if (busy) "Saving..." else "Save") }
         },
