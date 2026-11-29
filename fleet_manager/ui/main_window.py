@@ -102,6 +102,8 @@ class MainWindow(QMainWindow):
                                """SELECT d.id, d.name AS Name, d.licence_no AS "Licence no", d.licence_class AS Class,
                                   d.licence_expiry AS "Licence expiry", d.medical_expiry AS "Medical expiry",
                                   d.phone AS Phone, d.email AS "App email",
+                                  COALESCE((SELECT MIN(v.reg) FROM vehicles v WHERE v.assigned_driver_id=d.id), '')
+                                    AS "Regular truck",
                                   (SELECT COUNT(*) FROM documents x WHERE x.entity_type='driver' AND x.entity_id=d.id)
                                     AS Documents, d.status AS Status FROM drivers d ORDER BY d.name""",
                                cb, attach=("driver", "Driver licence", False))

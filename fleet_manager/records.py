@@ -34,6 +34,9 @@ VEHICLE_FIELDS = [
     Fld("cof_expiry", "Certificate of fitness expiry", "date", default=_in_a_year),
     Fld("home_depot", "Home depot"), Fld("tracker_id", "GPS tracker / device ID"),
     Fld("status", "Status", "choice", VEHICLE_STATUSES),
+    Fld("assigned_driver_id", "Regular driver", "fk", blank="No regular driver",
+        fk="SELECT id, name || CASE WHEN status <> 'Active' THEN ' (' || status || ')' ELSE '' END AS label "
+           "FROM drivers ORDER BY name"),
 ]
 DRIVER_FIELDS = [
     Fld("name", "Full name", required=True), Fld("licence_no", "Licence no."),

@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QF
                                QHBoxLayout, QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox,
                                QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
+from .. import planning
 from ..analytics import Analytics
 from ..config import DEFAULT_SPEED_LIMIT, DOC_WARN_DAYS, UPDATE_KINDS, VEHICLE_DOCS, VEHICLE_STATUSES
 from ..database import Database, IntegrityError, Row, money, parse_date
@@ -18,7 +19,7 @@ from .integrations import TrackingService
 
 TRACK_STATES = ("Online", "Idle", "Offline", "No data", "Disabled")
 LIST_HEADERS = ["id", "Registration", "Make / model", "Type", "Status", "Tracking", "Last seen", "Odometer km",
-                "Service", "Next service", "Depot"]
+                "Service", "Next service", "Depot", "Regular driver"]
 
 
 class FactGrid(QWidget):
@@ -176,7 +177,7 @@ class VehiclesTab(QWidget):
 
     def _build_overview(self) -> QWidget:
         self.specs = FactGrid(["Vehicle type", "Fuel", "Capacity", "Payload", "Engine", "Odometer",
-                               "Home depot", "Tracker ID"])
+                               "Home depot", "Tracker ID", "Regular driver", "Driver since"])
         self.service = FactGrid(["Last service", "Service interval", "Next service in", "Service status"])
         self.docs = FactGrid([label for _, label in VEHICLE_DOCS], cols=1)
         for g in (self.service, self.docs):
@@ -292,7 +293,8 @@ class VehiclesTab(QWidget):
 
     # ───────────── data ─────────────
     def refresh(self) -> None:
-        vehicles = self.db.q("SELECT * FROM vehicles ORDER BY reg")
+        vehicles = self.db.q("""SELECT v.*, COALESCE(dr.name, '') AS regular_driver FROM vehicles v
+                                LEFT JOIN drivers dr ON dr.id = v.assigned_driver_id ORDER BY v.reg""")
         rows, online, attention = [], 0, 0
         for v in vehicles:
             t = self.an.tracking(v)
@@ -300,7 +302,8 @@ class VehiclesTab(QWidget):
             online += t["status"] == "Online"
             attention += svc_level != "OK" and v["status"] != "Retired"
             rows.append([v["id"], v["reg"], v["model"], v["vehicle_type"], v["status"], t["status"],
-                         t["age"] or "-", v["odometer"], svc_level, svc_text, v["home_depot"] or ""])
+                         t["age"] or "-", v["odometer"], svc_level, svc_text, v["home_depot"] or "",
+                         v["regular_driver"] or "-"])
         self.table.blockSignals(True)  # keep the current selection while the table is rebuilt
         fill_table(self.table, LIST_HEADERS, rows)
         self.table.setColumnHidden(0, True)
@@ -378,6 +381,9 @@ class VehiclesTab(QWidget):
         s.set("Odometer", f"{v['odometer']:,.0f} km")
         s.set("Home depot", v["home_depot"] or "-")
         s.set("Tracker ID", v["tracker_id"] or "-")
+        current = next((a for a in planning.assignment_history(self.db, vehicle_id=v["id"]) if not a["to_date"]), None)
+        s.set("Regular driver", current["driver"] if current else "None")
+        s.set("Driver since", current["from_date"] if current else "-")
         svc_text, level = self.an.next_service(v)
         self.service.set("Last service", f"{v['last_service_date'] or '-'} at {v['last_service_km']:,.0f} km")
         self.service.set("Service interval", f"{v['service_interval_km']:,.0f} km / {v['service_interval_days']} days")
@@ -476,6 +482,11 @@ class VehiclesTab(QWidget):
     def _apply(self, old: Row, new: Row, kind: str) -> None:
         """Persist changed columns and record what changed in the vehicle's update log."""
         changed = {k: val for k, val in new.items() if old.get(k) != val}
+        if "assigned_driver_id" in changed:  # kept with its history, not as a plain column update
+            self._assign(old["id"], changed.pop("assigned_driver_id"))
+            if not changed:
+                self.on_change()
+                return
         if not changed:
             return
         try:
@@ -495,11 +506,18 @@ class VehiclesTab(QWidget):
             self.db.log_update(old["id"], kind, "Updated " + ", ".join(labels.get(k, k) for k in rest))
         self.on_change()
 
+    def _assign(self, vid: int, driver_id: int | None) -> None:
+        notes = planning.set_regular_driver(self.db, vid, driver_id)
+        name = self.db.one("SELECT name FROM drivers WHERE id=?", (driver_id,))["name"] if driver_id else ""
+        self.db.log_update(vid, "Note", f"Regular driver: {name} ({', '.join(notes)})" if notes and name
+                           else f"Regular driver: {name}" if name else "Regular driver removed")
+
     def add(self) -> None:
         dlg = RecordDialog(self.db, "New vehicle", VEHICLE_FIELDS, parent=self)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         vals = dlg.values()
+        driver_id = vals.pop("assigned_driver_id", None)
         try:
             vid = self.db.x(f"INSERT INTO vehicles ({', '.join(vals)}) VALUES ({', '.join('?' * len(vals))})",
                             tuple(vals.values()))
@@ -507,6 +525,8 @@ class VehiclesTab(QWidget):
             QMessageBox.warning(self, "Cannot save", str(exc))
             return
         self.db.log_update(vid, "Note", f"Vehicle {vals['reg']} added to the fleet")
+        if driver_id:
+            self._assign(vid, driver_id)
         self.current_vid = vid
         self.on_change()
 

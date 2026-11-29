@@ -17,6 +17,8 @@ MIN_MARGIN_PCT = 10.0         # costing check
 MIN_LOAD_FACTOR_PCT = 50.0    # under-loaded trip warning
 FUEL_DEVIATION_PCT = 20.0     # vehicle km/L worse than fleet average by this much
 MILEAGE_VARIANCE_PCT = 15.0   # dispatch km vs GPS km
+LOAD_VARIANCE_PCT = 2.0       # actual loaded vs planned: flagged beyond this
+DEMAND_TYPES = ("Customer order", "Branch / depot transfer", "Stock replenishment", "Internal request", "Other")
 TRACK_ONLINE_MIN = 15         # last GPS fix within this many minutes = Online
 TRACK_IDLE_HOURS = 24         # last fix within this many hours = Idle, older = Offline
 DEFAULT_SPEED_LIMIT = 80      # km/h, per-vehicle override in vehicle settings
@@ -139,6 +141,10 @@ QLineEdit:focus, QComboBox:focus, QDateEdit:focus, QSpinBox:focus, QDoubleSpinBo
     border: 1px solid {C['accent']};
 }}
 QLineEdit#search {{ padding-left: 10px; min-width: 220px; }}
+/* number boxes: without explicit arrow sub-controls, newer Qt (6.12) lays out a button-less spin box with a
+   1 px wide text area, so the value is invisible */
+QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{
+    subcontrol-origin: border; width: 16px; }}
 QComboBox::drop-down {{ border: 0; width: 22px; }}
 QComboBox QAbstractItemView {{ color: {C['text']}; background-color: {C['panel']}; border: 1px solid {C['border_hi']};
                                selection-background-color: {C['accent_dim']}; outline: 0; }}
@@ -228,7 +234,9 @@ CREATE TABLE IF NOT EXISTS dispatches (
   tonnage REAL DEFAULT 0, distance_km REAL DEFAULT 0, revenue REAL DEFAULT 0,
   driver_cost REAL DEFAULT 0, toll_cost REAL DEFAULT 0, other_cost REAL DEFAULT 0,
   status TEXT DEFAULT 'Planned', customer TEXT DEFAULT '', notes TEXT DEFAULT '',
-  started_at TEXT, completed_at TEXT, completed_by TEXT DEFAULT '', planned_km REAL);
+  started_at TEXT, completed_at TEXT, completed_by TEXT DEFAULT '', planned_km REAL,
+  demand_type TEXT DEFAULT '', requested_by TEXT DEFAULT '', requester_contact TEXT DEFAULT '',
+  order_ref TEXT DEFAULT '', required_date TEXT, loaded_t REAL, loaded_at TEXT, loaded_by TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS customers (
   id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, contact TEXT DEFAULT '', phone TEXT DEFAULT '',
   email TEXT DEFAULT '', address TEXT DEFAULT '', notes TEXT DEFAULT '', status TEXT DEFAULT 'Active');
@@ -236,7 +244,7 @@ CREATE TABLE IF NOT EXISTS dispatch_lines (
   id INTEGER PRIMARY KEY, dispatch_id INTEGER NOT NULL REFERENCES dispatches(id) ON DELETE CASCADE,
   line_no INTEGER DEFAULT 1, product TEXT DEFAULT '', description TEXT DEFAULT '', unit TEXT DEFAULT 't',
   quantity REAL DEFAULT 0, weight_t REAL DEFAULT 0, notes TEXT DEFAULT '', stop_no INTEGER DEFAULT 1,
-  delivered_qty REAL);
+  delivered_qty REAL, loaded_qty REAL, loaded_weight_t REAL);
 CREATE TABLE IF NOT EXISTS dispatch_stops (
   id INTEGER PRIMARY KEY, dispatch_id INTEGER NOT NULL REFERENCES dispatches(id) ON DELETE CASCADE,
   stop_no INTEGER NOT NULL DEFAULT 1, customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
@@ -288,6 +296,10 @@ CREATE TABLE IF NOT EXISTS documents (
   entity_type TEXT DEFAULT 'general', entity_id INTEGER, filename TEXT DEFAULT '', mime TEXT DEFAULT '',
   size_bytes INTEGER DEFAULT 0, expiry_date TEXT, notes TEXT DEFAULT '', uploaded_by TEXT DEFAULT '',
   uploaded_at TEXT, source TEXT DEFAULT 'Office', external_id TEXT UNIQUE, content BLOB, storage_path TEXT);
+CREATE TABLE IF NOT EXISTS driver_assignments (
+  id INTEGER PRIMARY KEY, vehicle_id INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+  driver_id INTEGER NOT NULL REFERENCES drivers(id) ON DELETE CASCADE, from_date TEXT NOT NULL, to_date TEXT,
+  assigned_by TEXT DEFAULT '', notes TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS mobile_imports (
   external_id TEXT PRIMARY KEY, kind TEXT, vehicle_reg TEXT DEFAULT '', driver TEXT DEFAULT '',
   received_at TEXT, imported_at TEXT, status TEXT DEFAULT '', message TEXT DEFAULT '');
