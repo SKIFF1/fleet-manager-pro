@@ -16,14 +16,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .android_access import login_email
 from .config import APP_NAME, APP_VERSION
 from .database import Database, Row
 from .documents import add_bytes
 from .tracking.base import local_ts
 
 CONFIG_FILE = Path.home() / ".fleet_manager" / "mobile.json"
+# "email" is the office account's username (or the email address of an older account); "service_key" is only
+# used to add, reset and delete Android accounts and never leaves this computer except to Supabase Auth
 DEFAULTS = {"url": "", "anon_key": "", "email": "", "password": "", "bucket": "fleet-uploads", "auto": True,
-            "interval_s": 120}
+            "interval_s": 120, "service_key": ""}
 KINDS = ("trip", "fuel", "document", "checklist")
 
 
@@ -59,7 +62,8 @@ class SupabaseClient:
         self.email, self.password = cfg.get("email", ""), cfg.get("password", "")
         self.token = ""
         if not (self.url and self.key and self.email and self.password):
-            raise MobileError("Enter the Supabase URL, anon (publishable) key, and the office account email and password.")
+            raise MobileError("Enter the Supabase URL, anon (publishable) key, and the office account username and "
+                              "password.")
 
     def _req(self, method: str, path: str, body: Any = None, headers: dict[str, str] | None = None,
              raw: bool = False) -> Any:
@@ -77,7 +81,7 @@ class SupabaseClient:
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:300]
             if exc.code in (400, 401, 403) and "/auth/" in path:
-                raise MobileError("Supabase sign-in failed: check the office account email and password.") from exc
+                raise MobileError("Supabase sign-in failed: check the office account username and password.") from exc
             if exc.code in (401, 403):
                 raise MobileError(f"Supabase refused access (HTTP {exc.code}). Is the office account given the "
                                   "'office' role? See supabase/mobile_schema.sql.") from exc
@@ -91,7 +95,7 @@ class SupabaseClient:
         return json.loads(payload) if payload else None
 
     def sign_in(self) -> None:
-        res = self._req("POST", "/auth/v1/token?grant_type=password", {"email": self.email, "password": self.password})
+        res = self._req("POST", "/auth/v1/token?grant_type=password", {"email": login_email(self.email), "password": self.password})
         self.token = (res or {}).get("access_token", "")
         if not self.token:
             raise MobileError("Supabase sign-in returned no session.")

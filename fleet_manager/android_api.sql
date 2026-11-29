@@ -10,8 +10,12 @@ create or replace function fleet.is_office() returns boolean language sql stable
   select coalesce((auth.jwt() -> 'app_metadata' ->> 'role') in ('office', 'admin'), false)
 $$;
 
+-- the name recorded on checks and logs: the one the administrator set (app_metadata, which users cannot change),
+-- else the account's own name (older accounts), else the username
 create or replace function fleet.actor() returns text language sql stable as $$
-  select coalesce(nullif(auth.jwt() -> 'user_metadata' ->> 'full_name', ''), auth.jwt() ->> 'email', 'Android user')
+  select coalesce(nullif(auth.jwt() -> 'app_metadata' ->> 'full_name', ''),
+                  nullif(auth.jwt() -> 'user_metadata' ->> 'full_name', ''),
+                  replace(auth.jwt() ->> 'email', '@users.fleet.invalid', ''), 'Android user')
 $$;
 
 create or replace function fleet.require_office() returns void language plpgsql stable as $$
