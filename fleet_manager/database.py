@@ -206,6 +206,12 @@ class Database:
             with self.con.transaction():
                 yield self
 
+    def allow_history_load(self) -> None:
+        """Inside transaction(): let this transaction write dispatches already In transit or Completed (copying a
+        database, demo data). Lifts the release-rule trigger of android_api.sql until the transaction ends."""
+        if self.kind == "postgres":
+            self.con.execute("SET LOCAL fleet.bulk_copy = 'on'")
+
     def q(self, sql: str, params: Sequence[Any] = ()) -> list[Row]:
         return [dict(r) for r in self.exec(sql, params).fetchall()]
 
@@ -288,6 +294,7 @@ def copy_database(src: Database, dst: Database, progress: Any = None) -> dict[st
     """Copy every table from src into an empty dst (e.g. local SQLite -> PostgreSQL), keeping ids."""
     counts: dict[str, int] = {}
     with dst.transaction():
+        dst.allow_history_load()
         for table in COPY_ORDER:
             cols = sorted(src.columns(table) & dst.columns(table))
             rows = src.q(f"SELECT {', '.join(cols)} FROM {table}")

@@ -11,6 +11,7 @@ def seed_demo(db: Database) -> None:
     if db.one("SELECT 1 AS x FROM vehicles"):
         return
     with db.transaction():  # one commit instead of thousands: seconds instead of half a minute
+        db.allow_history_load()  # demo history has trips already in transit or completed
         _seed(db)
 
 

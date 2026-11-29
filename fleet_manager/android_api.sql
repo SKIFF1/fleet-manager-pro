@@ -51,6 +51,35 @@ end $$;
 
 grant usage, select on all sequences in schema fleet to authenticated;
 
+-- ── release rule, enforced on the table itself ──
+-- "No load goes out before the checklist" holds for every writer: Start trip, a dispatch form or save_dispatch
+-- sending a status, and direct Data API updates. A trip is In transit only with every check OK or N/A, no open
+-- defect and the driver's countersign; it is Completed only after being In transit.
+create or replace function fleet.dispatch_gate() returns trigger language plpgsql as $$
+begin
+  -- copying an existing database or loading demo data keeps history as it is (owner connections only)
+  if current_setting('fleet.bulk_copy', true) = 'on' and current_user not in ('anon', 'authenticated') then
+    return new;
+  end if;
+  if new.status = 'In transit' and (tg_op = 'INSERT' or old.status is distinct from 'In transit') then
+    if (select count(*) from fleet.dispatch_checks
+         where dispatch_id = new.id and status in ('Pass', 'N/A')) < {checklist_count}
+       or exists (select 1 from fleet.dispatch_checks where dispatch_id = new.id and status in ('Fail', 'Not checked'))
+       or not exists (select 1 from fleet.dispatch_handover where dispatch_id = new.id and acknowledged = 1) then
+      raise exception 'Complete the pre-dispatch checklist and get the driver''s countersign before starting the trip'
+        using errcode = 'check_violation';
+    end if;
+  end if;
+  if new.status = 'Completed' and (tg_op = 'INSERT' or coalesce(old.status, '') not in ('In transit', 'Completed')) then
+    raise exception 'Only a trip in transit can be completed (start it first)' using errcode = 'check_violation';
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists dispatch_gate on fleet.dispatches;
+create trigger dispatch_gate before insert or update of status on fleet.dispatches
+  for each row execute function fleet.dispatch_gate();
+
 -- ── read models for the app (security_invoker: the caller's row-level security applies) ──
 -- dropped first: "create or replace view" cannot change existing columns, and d.* / f.* pick up new table columns
 drop view if exists fleet.v_dispatches, fleet.v_vehicles, fleet.v_fuel, fleet.v_documents;
@@ -127,7 +156,7 @@ begin
             round(v_t::numeric, 3), coalesce((p ->> 'distance_km')::double precision, 0),
             coalesce((p ->> 'revenue')::double precision, 0), coalesce((p ->> 'driver_cost')::double precision, 0),
             coalesce((p ->> 'toll_cost')::double precision, 0), coalesce((p ->> 'other_cost')::double precision, 0),
-            coalesce(nullif(p ->> 'status', ''), 'Planned'), coalesce(p ->> 'notes', ''))
+            'Planned', coalesce(p ->> 'notes', ''))  -- a new dispatch always starts Planned
     returning id into v_id;
   else
     update fleet.dispatches set ref = p ->> 'ref', date = p ->> 'date', vehicle_id = (p ->> 'vehicle_id')::integer,
@@ -157,7 +186,7 @@ declare d fleet.dispatches;
 begin
   perform fleet.require_office();
   -- no load goes out before both checklists are complete, without open defects, and countersigned by the driver
-  if (select count(*) from fleet.dispatch_checks where dispatch_id = p_id and status in ('Pass', 'N/A')) < 21
+  if (select count(*) from fleet.dispatch_checks where dispatch_id = p_id and status in ('Pass', 'N/A')) < {checklist_count}
      or exists (select 1 from fleet.dispatch_checks where dispatch_id = p_id and status in ('Fail', 'Not checked'))
      or not exists (select 1 from fleet.dispatch_handover where dispatch_id = p_id and acknowledged = 1) then
     raise exception 'Complete the pre-dispatch checklist and get the driver''s countersign before starting the trip';
