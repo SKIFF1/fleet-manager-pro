@@ -1,6 +1,6 @@
 from datetime import date, datetime, timedelta
 
-from .config import CURRENCY, PRODUCT_LINES, VEHICLE_STATUSES, VEHICLE_TYPES
+from .config import CURRENCY, PRODUCT_LINES, TRAILER_STATUSES, TRAILER_TYPES, TRUCK_TYPES, VEHICLE_STATUSES, VEHICLE_TYPES
 from .ui.common import Fld
 
 def _exp(days: int) -> str:
@@ -20,7 +20,9 @@ def _dispatch_ref() -> str:
 
 
 VEHICLE_FIELDS = [
-    Fld("reg", "Registration", required=True), Fld("model", "Make / model"),
+    Fld("asset_code", "Asset code", required=True), Fld("reg", "Plate number", required=True),
+    Fld("truck_type", "Truck type", "choice", TRUCK_TYPES, default="Tractor_Horse"),
+    Fld("chassis_no", "Chassis / VIN"), Fld("model", "Make / model"),
     Fld("capacity_t", "Capacity (t)", "float", default=10),
     Fld("vehicle_type", "Vehicle type", "choice", VEHICLE_TYPES, default="Heavy duty"),
     Fld("engine_size_l", "Engine size (L)", "float", default=5.0),
@@ -51,7 +53,8 @@ CUSTOMER_FIELDS = [
     Fld("email", "Email"), Fld("address", "Delivery address / location"), Fld("notes", "Notes"),
     Fld("status", "Status", "choice", ("Active", "Inactive")),
 ]
-VEH_FK = "SELECT id, reg AS label FROM vehicles ORDER BY reg"
+VEH_FK = ("SELECT id, CASE WHEN COALESCE(asset_code, '') = '' THEN reg ELSE asset_code || ' · ' || reg END AS label "
+          "FROM vehicles ORDER BY asset_code, reg")
 DRV_FK = "SELECT id, name AS label FROM drivers ORDER BY name"
 FUEL_FIELDS = [Fld("vehicle_id", "Vehicle", "fk", fk=VEH_FK), Fld("driver_id", "Driver", "fk", fk=DRV_FK),
                Fld("date", "Date", "date"),
@@ -94,3 +97,10 @@ TRAINING_FIELDS = [
 ]
 
 
+
+TRAILER_FIELDS = [
+    Fld("asset_code", "Asset code", required=True), Fld("plate", "Plate number", required=True),
+    Fld("trailer_type", "Trailer type", "choice", TRAILER_TYPES), Fld("chassis_no", "Chassis / VIN"),
+    Fld("capacity_t", "Payload capacity (t)", "float", default=30), Fld("axles", "Axles", "int", default=3),
+    Fld("home_depot", "Home depot"), Fld("status", "Status", "choice", TRAILER_STATUSES), Fld("notes", "Notes"),
+]

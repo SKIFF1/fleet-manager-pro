@@ -6,9 +6,10 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QF
                                QHBoxLayout, QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox,
                                QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
-from .. import planning
+from .. import assets, planning
 from ..analytics import Analytics
-from ..config import DEFAULT_SPEED_LIMIT, DOC_WARN_DAYS, UPDATE_KINDS, VEHICLE_DOCS, VEHICLE_STATUSES
+from ..config import (ASSET_PREFIX, DEFAULT_SPEED_LIMIT, DOC_WARN_DAYS, TRUCK_TYPE_LABELS, UPDATE_KINDS, VEHICLE_DOCS,
+                      VEHICLE_STATUSES)
 from ..database import Database, IntegrityError, Row, money, parse_date
 from ..records import VEHICLE_FIELDS
 from .responsive import AdaptiveSplitter, FlowLayout, ResponsiveGrid
@@ -18,8 +19,9 @@ from .gps import TrackView
 from .integrations import TrackingService
 
 TRACK_STATES = ("Online", "Idle", "Offline", "No data", "Disabled")
-LIST_HEADERS = ["id", "Registration", "Make / model", "Type", "Status", "Tracking", "Last seen", "Odometer km",
-                "Service", "Next service", "Depot", "Regular driver"]
+LIST_HEADERS = ["id", "Asset code", "Plate", "Make / model", "Type", "Status", "Tracking", "Last seen",
+                "Odometer km", "Service", "Next service", "Depot", "Regular driver", "Trailer"]
+STATUS_COL, TRACKING_COL = LIST_HEADERS.index("Status"), LIST_HEADERS.index("Tracking")
 
 
 class FactGrid(QWidget):
@@ -94,7 +96,7 @@ class VehiclesTab(QWidget):
         # ── list toolbar ──
         self.search = QLineEdit()
         self.search.setObjectName("search")
-        self.search.setPlaceholderText("Search registration, model, depot...")
+        self.search.setPlaceholderText("Search asset code, plate, model, depot, trailer...")
         self.search.setClearButtonEnabled(True)
         self.status_filter = QComboBox()
         self.status_filter.addItems(["All statuses", *VEHICLE_STATUSES])
@@ -293,17 +295,21 @@ class VehiclesTab(QWidget):
 
     # ───────────── data ─────────────
     def refresh(self) -> None:
-        vehicles = self.db.q("""SELECT v.*, COALESCE(dr.name, '') AS regular_driver FROM vehicles v
-                                LEFT JOIN drivers dr ON dr.id = v.assigned_driver_id ORDER BY v.reg""")
+        vehicles = self.db.q("""SELECT v.*, COALESCE(dr.name, '') AS regular_driver,
+                                       COALESCE((SELECT MIN(t.asset_code || ' · ' || t.plate) FROM trailers t
+                                                 WHERE t.current_vehicle_id = v.id), '') AS trailer
+                                FROM vehicles v LEFT JOIN drivers dr ON dr.id = v.assigned_driver_id
+                                ORDER BY v.asset_code, v.reg""")
         rows, online, attention = [], 0, 0
         for v in vehicles:
             t = self.an.tracking(v)
             svc_text, svc_level = self.an.next_service(v)
             online += t["status"] == "Online"
             attention += svc_level != "OK" and v["status"] != "Retired"
-            rows.append([v["id"], v["reg"], v["model"], v["vehicle_type"], v["status"], t["status"],
+            rows.append([v["id"], v["asset_code"] or "", v["reg"], v["model"],
+                         TRUCK_TYPE_LABELS.get(v["truck_type"], v["truck_type"] or ""), v["status"], t["status"],
                          t["age"] or "-", v["odometer"], svc_level, svc_text, v["home_depot"] or "",
-                         v["regular_driver"] or "-"])
+                         v["regular_driver"] or "-", v["trailer"] or ("-" if v["truck_type"] == "Tractor_Horse" else "")])
         self.table.blockSignals(True)  # keep the current selection while the table is rebuilt
         fill_table(self.table, LIST_HEADERS, rows)
         self.table.setColumnHidden(0, True)
@@ -334,8 +340,8 @@ class VehiclesTab(QWidget):
         for r in range(self.table.rowCount()):
             cells = [self.table.item(r, c).text() if self.table.item(r, c) else "" for c in range(self.table.columnCount())]
             hit = ((not text or any(text in c.lower() for c in cells))
-                   and (status == "All statuses" or cells[4] == status)
-                   and (track == "All tracking" or cells[5] == track))
+                   and (status == "All statuses" or cells[STATUS_COL] == status)
+                   and (track == "All tracking" or cells[TRACKING_COL] == track))
             self.table.setRowHidden(r, not hit)
             shown += hit
         self.count.setText(f"{shown} of {self.table.rowCount()}")
@@ -512,11 +518,25 @@ class VehiclesTab(QWidget):
         self.db.log_update(vid, "Note", f"Regular driver: {name} ({', '.join(notes)})" if notes and name
                            else f"Regular driver: {name}" if name else "Regular driver removed")
 
+    def _form(self, title: str, values: Row, own_id: int | None) -> Row | None:
+        """Vehicle form; reopens with what was typed until the asset code is valid and unique."""
+        while True:
+            dlg = RecordDialog(self.db, title, VEHICLE_FIELDS, values, self)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return None
+            values = dlg.values()
+            values["asset_code"] = str(values["asset_code"]).strip().upper()
+            values["reg"] = str(values["reg"]).strip().upper()
+            problem = assets.code_problem(self.db, values["asset_code"], "vehicles", own_id)
+            if not problem:
+                return values
+            QMessageBox.warning(self, "Asset code", problem)
+
     def add(self) -> None:
-        dlg = RecordDialog(self.db, "New vehicle", VEHICLE_FIELDS, parent=self)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
+        vals = self._form("New vehicle", {"asset_code": assets.next_code(self.db, ASSET_PREFIX["Tractor_Horse"]),
+                                          "truck_type": "Tractor_Horse"}, None)
+        if vals is None:
             return
-        vals = dlg.values()
         driver_id = vals.pop("assigned_driver_id", None)
         try:
             vid = self.db.x(f"INSERT INTO vehicles ({', '.join(vals)}) VALUES ({', '.join('?' * len(vals))})",
@@ -524,7 +544,7 @@ class VehiclesTab(QWidget):
         except IntegrityError as exc:
             QMessageBox.warning(self, "Cannot save", str(exc))
             return
-        self.db.log_update(vid, "Note", f"Vehicle {vals['reg']} added to the fleet")
+        self.db.log_update(vid, "Note", f"Vehicle {assets.unit_label(vals['asset_code'], vals['reg'])} added to the fleet")
         if driver_id:
             self._assign(vid, driver_id)
         self.current_vid = vid
@@ -534,9 +554,9 @@ class VehiclesTab(QWidget):
         v = self._vehicle()
         if not v:
             return
-        dlg = RecordDialog(self.db, f"Edit {v['reg']}", VEHICLE_FIELDS, v, self)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
-            self._apply(v, dlg.values(), "Note")
+        vals = self._form(f"Edit {assets.unit_label(v['asset_code'], v['reg'])}", v, v["id"])
+        if vals is not None:
+            self._apply(v, vals, "Note")
 
     def delete(self) -> None:
         v = self._vehicle()

@@ -85,10 +85,12 @@ fun FleetScreen(model: AppModel) {
             CardGrid(rows, { it.id }) { v ->
                 Card(onClick = { editing = v.id }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(v.reg, fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                        Text(v.unit, fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.weight(1f))
                         StatusChip(v.status)
                     }
-                    Text("${v.model} · ${v.type} · ${fmt(v.capacity)} t", color = Palette.muted, fontSize = 13.sp)
+                    Text(if (v.isHorse) "${v.model} · horse · trailer " +
+                        com.fleetmanagerpro.office.data.unitLabel(v.trailerCode, v.trailerPlate).ifBlank { "none" }
+                        else "${v.model} · ${v.type} · ${fmt(v.capacity)} t", color = Palette.muted, fontSize = 13.sp)
                     Text("Odometer ${fmt(v.odometer, 0)} km" + if (v.depot.isNotBlank()) " · ${v.depot}" else "")
                     Text(if (v.lastFix.isBlank()) "No GPS fix yet" else "Last fix ${v.lastFix} · ${fmt(v.lastSpeed, 0)} km/h",
                         color = Palette.muted, fontSize = 12.sp)
@@ -176,7 +178,7 @@ private fun FuelDialog(model: AppModel, onClose: () -> Unit) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val (vehicles, drivers) = refs.data ?: run { ErrorText(refs.error); return@Column }
-                Dropdown("Vehicle *", vehicles, vehicle, { it.reg }, { vehicle = it; if (odometer == 0.0) odometer = it.odometer },
+                Dropdown("Vehicle *", vehicles, vehicle, { it.unit }, { vehicle = it; if (odometer == 0.0) odometer = it.odometer },
                     Modifier.fillMaxWidth())
                 Dropdown("Driver *", drivers.filter { it.status == "Active" }, driver, { it.name }, { driver = it },
                     Modifier.fillMaxWidth())
@@ -288,7 +290,7 @@ private fun UploadDialog(model: AppModel, onClose: () -> Unit) {
                     when (ownerKind) {
                         "Driver" -> Dropdown("Driver", drivers, drivers.firstOrNull { it.id == ownerId }, { it.name },
                             { ownerId = it.id }, Modifier.fillMaxWidth())
-                        "Vehicle" -> Dropdown("Vehicle", vehicles, vehicles.firstOrNull { it.id == ownerId }, { it.reg },
+                        "Vehicle" -> Dropdown("Vehicle", vehicles, vehicles.firstOrNull { it.id == ownerId }, { it.unit },
                             { ownerId = it.id }, Modifier.fillMaxWidth())
                         "Dispatch" -> Dropdown("Dispatch", dispatches, dispatches.firstOrNull { it.id == ownerId },
                             { "${it.ref} · ${it.date}" }, { ownerId = it.id }, Modifier.fillMaxWidth())

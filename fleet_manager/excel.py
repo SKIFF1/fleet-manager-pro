@@ -33,6 +33,7 @@ TAB_NAMES = {
     "Service & document reminders": "Reminders",
     "Demand by requester (where loads come from)": "Demand by requester",
     "KPI scorecard (my KPIs)": "My KPIs",
+    "Trailer coupling history (swaps)": "Trailer couplings",
 }
 
 

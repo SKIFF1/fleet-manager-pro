@@ -173,7 +173,7 @@ private fun DispatchCard(d: Dispatch, selected: Boolean, onClick: () -> Unit) {
                 overflow = TextOverflow.Ellipsis)
             StatusChip(d.status)
         }
-        Text("${d.reg} · ${d.driver} · ${d.date}", color = Palette.muted, fontSize = 13.sp, maxLines = 1,
+        Text(listOf(d.unit, d.trailer, d.driver, d.coDriver, d.date).filter { it.isNotBlank() }.joinToString(" · "), color = Palette.muted, fontSize = 13.sp, maxLines = 1,
             overflow = TextOverflow.Ellipsis)
         Text("${d.origin} → ${d.destination}", maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (d.requestedBy.isNotBlank()) Text("For ${d.requestedBy}" + if (d.orderRef.isNotBlank()) " · ${d.orderRef}" else "",
@@ -217,8 +217,9 @@ private fun DispatchDetail(model: AppModel, id: Int, onBack: (() -> Unit)?, onEd
         }
         Panel(title = "Trip") {
             AdaptiveGrid(listOf(
-                { m -> KeyValue("Date", d.date, m) }, { m -> KeyValue("Truck", d.reg, m) },
-                { m -> KeyValue("Driver", d.driver, m) }, { m -> KeyValue("Customer", d.customer, m) },
+                { m -> KeyValue("Date", d.date, m) }, { m -> KeyValue("Truck / horse", d.unit, m) },
+                { m -> KeyValue("Trailer", d.trailer, m) }, { m -> KeyValue("Driver", d.driver, m) },
+                { m -> KeyValue("Co-driver", d.coDriver, m) }, { m -> KeyValue("Customer", d.customer, m) },
                 { m -> KeyValue("Load", "${fmt(d.tonnage, 3)} t of ${fmt(d.capacity)} t", m) },
                 { m -> KeyValue("Distance", "${fmt(d.distanceKm)} km", m) },
             ), minItemWidth = 140.dp)
@@ -390,7 +391,7 @@ private fun LoadedDialog(model: AppModel, d: Dispatch, lines: List<Line>, onClos
 
 @Composable
 private fun DispatchForm(model: AppModel, id: Int?, onClose: (Int?) -> Unit) {
-    val refs = rememberLoad(model, "form-refs") { model.repo.vehicles() to model.repo.drivers() }
+    val refs = rememberLoad(model, "form-refs") { Triple(model.repo.vehicles(), model.repo.drivers(), model.repo.trailers()) }
     val requesters = rememberLoad(model, "form-requesters") { model.repo.requesters() }
     val existing = rememberLoad(model, "form-$id") { id?.let { model.repo.dispatch(it) to model.repo.lines(it) } }
     BackHandler { onClose(null) }
@@ -399,7 +400,7 @@ private fun DispatchForm(model: AppModel, id: Int?, onClose: (Int?) -> Unit) {
         Column(Modifier.padding(14.dp)) { ErrorText(refs.error ?: existing.error); if (refs.loading || existing.loading) Loading() }
         return
     }
-    val (vehicles, drivers) = data
+    val (vehicles, drivers, trailers) = data
     val d = existing.data?.first
     var ref by remember { mutableStateOf(d?.ref ?: "DSP-" + SimpleDateFormat("yyMMdd-HHmm", Locale.US).format(Date())) }
     var date by remember { mutableStateOf(d?.date ?: today()) }
@@ -421,12 +422,16 @@ private fun DispatchForm(model: AppModel, id: Int?, onClose: (Int?) -> Unit) {
     var requiredDate by remember { mutableStateOf(d?.requiredDate ?: "") }
     // a new dispatch follows the truck's regular driver until a driver is picked by hand
     var driverByHand by remember { mutableStateOf(d != null) }
+    var trailer by remember { mutableStateOf(trailers.firstOrNull { it.id == d?.trailerId }) }
+    var coDriver by remember { mutableStateOf(drivers.firstOrNull { it.id == d?.coDriverId }) }
+    // a new dispatch takes the trailer coupled to the horse until a trailer is picked by hand
+    var trailerByHand by remember { mutableStateOf(d != null) }
     val lines = remember { mutableStateListOf<Line>().apply { addAll(existing.data?.second?.ifEmpty { null } ?: listOf(Line())) } }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     val tonnes = lines.sumOf { it.normalized().weightT }
-    val cap = vehicle?.capacity ?: 0.0
+    val cap = (if (vehicle?.isHorse == true) trailer?.capacity else null) ?: vehicle?.capacity ?: 0.0
     Column(Modifier.fillMaxSize().imePadding()) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { onClose(null) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
@@ -436,6 +441,7 @@ private fun DispatchForm(model: AppModel, id: Int?, onClose: (Int?) -> Unit) {
                 error = when {
                     ref.isBlank() || vehicle == null || driver == null -> "Dispatch ref, truck and driver are required."
                     lines.any { it.product.isBlank() } -> "Every load line needs a product."
+                    coDriver != null && coDriver?.id == driver?.id -> "The co-driver must be a different person from the driver."
                     requiredDate.isNotBlank() && !Regex("""\d{4}-\d{2}-\d{2}""").matches(requiredDate) ->
                         "Required by: use YYYY-MM-DD, or leave it empty."
                     else -> null
@@ -443,7 +449,9 @@ private fun DispatchForm(model: AppModel, id: Int?, onClose: (Int?) -> Unit) {
                 if (error != null) return@Button
                 busy = true
                 val header = JSONObject().put("ref", ref.trim()).put("date", date).put("vehicle_id", vehicle!!.id)
-                    .put("driver_id", driver!!.id).put("origin", origin).put("destination", dest).put("customer", customer)
+                    .put("driver_id", driver!!.id)
+                    .put("trailer_id", if (vehicle!!.isHorse) trailer?.id ?: JSONObject.NULL else JSONObject.NULL)
+                    .put("co_driver_id", coDriver?.id ?: JSONObject.NULL).put("origin", origin).put("destination", dest).put("customer", customer)
                     .put("distance_km", distance).put("revenue", revenue).put("driver_cost", driverCost)
                     .put("toll_cost", tolls).put("other_cost", other).put("notes", notes)
                     .put("demand_type", demandType).put("requested_by", requestedBy.trim())
@@ -471,14 +479,23 @@ private fun DispatchForm(model: AppModel, id: Int?, onClose: (Int?) -> Unit) {
                     { m -> OutlinedTextField(ref, { ref = it }, label = { Text("Dispatch ref *") }, singleLine = true, modifier = m) },
                     { m -> OutlinedTextField(date, { date = it }, label = { Text("Date (YYYY-MM-DD)") }, singleLine = true, modifier = m) },
                     { m -> Dropdown("Truck *", vehicles.filter { it.status != "Retired" }, vehicle,
-                        { "${it.reg} · ${it.model} · ${fmt(it.capacity)} t" + if (it.status != "Active") " (${it.status})" else "" },
+                        { "${it.unit} · ${it.model}" + (if (it.isHorse) " · horse" else " · ${fmt(it.capacity)} t") +
+                            if (it.status != "Active") " (${it.status})" else "" },
                         { v ->
                             vehicle = v
+                            if (!trailerByHand) trailer = trailers.firstOrNull { it.id == v.trailerId }
                             if (!driverByHand) drivers.firstOrNull { it.id == v.regularDriverId && it.status == "Active" }
                                 ?.let { driver = it }
                         }, m) },
                     { m -> Dropdown("Driver *", drivers.filter { it.status == "Active" }, driver, { it.name },
                         { driver = it; driverByHand = true }, m) },
+                    { m -> Dropdown("Trailer", listOf<com.fleetmanagerpro.office.data.Trailer?>(null) +
+                        trailers.filter { it.status == "Active" }, trailer,
+                        { it?.let { t -> "${t.unit} · ${t.type} · ${fmt(t.capacity)} t" } ?: "No trailer" },
+                        { trailer = it; trailerByHand = true }, m, enabled = vehicle?.isHorse == true) },
+                    { m -> Dropdown("Co-driver", listOf<com.fleetmanagerpro.office.data.Driver?>(null) +
+                        drivers.filter { it.status == "Active" }, coDriver, { it?.name ?: "No co-driver" },
+                        { coDriver = it }, m) },
                     { m -> OutlinedTextField(origin, { origin = it }, label = { Text("Origin") }, singleLine = true, modifier = m) },
                     { m -> OutlinedTextField(dest, { dest = it }, label = { Text("Destination") }, singleLine = true, modifier = m) },
                     { m -> OutlinedTextField(customer, { customer = it }, label = { Text("Customer") }, singleLine = true, modifier = m) },
@@ -569,7 +586,7 @@ private fun ChecklistScreen(model: AppModel, dispatchId: Int, onClose: () -> Uni
             IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
             Column(Modifier.weight(1f)) {
                 Text("Pre-dispatch checklist", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                head.data?.let { Text("${it.ref} · ${it.reg} · ${it.driver}", color = Palette.muted, fontSize = 13.sp) }
+                head.data?.let { Text("${it.ref} · ${it.unit} · ${it.driver}", color = Palette.muted, fontSize = 13.sp) }
             }
         }
         ErrorText(state.error)

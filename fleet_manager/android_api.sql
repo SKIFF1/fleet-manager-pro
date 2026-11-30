@@ -39,7 +39,7 @@ begin
                            'fuel_logs', 'service_logs',
                            'gps_points', 'vehicle_updates', 'trip_sheets', 'trip_activities', 'driver_training',
                            'dispatch_checks', 'dispatch_handover', 'documents', 'driver_assignments',
-                           'work_orders'] loop
+                           'work_orders', 'trailers', 'trailer_couplings'] loop
     execute format('alter table fleet.%I enable row level security', t);
     execute format('drop policy if exists office_all on fleet.%I', t);
     execute format('create policy office_all on fleet.%I for all to authenticated '
@@ -90,20 +90,24 @@ create trigger dispatch_gate before insert or update of status on fleet.dispatch
 drop view if exists fleet.v_dispatches, fleet.v_vehicles, fleet.v_fuel, fleet.v_documents;
 
 create or replace view fleet.v_dispatches with (security_invoker = true) as
-  select d.*, v.reg, v.capacity_t, dr.name as driver,
+  select d.*, v.reg, v.asset_code, coalesce(t.capacity_t, v.capacity_t) as capacity_t, dr.name as driver,
+         t.asset_code as trailer_code, t.plate as trailer_plate, co.name as co_driver,
          (select count(*) from fleet.dispatch_lines l where l.dispatch_id = d.id) as line_count,
          (select count(*) from fleet.documents x where x.entity_type = 'dispatch' and x.entity_id = d.id) as doc_count,
          (select count(*) from fleet.dispatch_checks c where c.dispatch_id = d.id and c.status <> 'Not checked') as checks_done,
          (select count(*) from fleet.dispatch_checks c where c.dispatch_id = d.id and c.status = 'Fail') as check_fails
-  from fleet.dispatches d join fleet.vehicles v on v.id = d.vehicle_id join fleet.drivers dr on dr.id = d.driver_id;
+  from fleet.dispatches d join fleet.vehicles v on v.id = d.vehicle_id join fleet.drivers dr on dr.id = d.driver_id
+  left join fleet.trailers t on t.id = d.trailer_id left join fleet.drivers co on co.id = d.co_driver_id;
 
 create or replace view fleet.v_vehicles with (security_invoker = true) as
   select v.id, v.reg, v.model, v.vehicle_type, v.capacity_t, v.odometer, v.status, v.home_depot, v.tracker_id,
          v.licence_expiry, v.insurance_expiry, v.cof_expiry, v.last_service_km, v.service_interval_km,
          v.last_service_date, v.service_interval_days, v.assigned_driver_id, rd.name as regular_driver,
+         v.asset_code, v.truck_type, ct.id as trailer_id, ct.asset_code as trailer_code, ct.plate as trailer_plate,
          g.ts as last_fix, g.speed as last_speed, g.lat as last_lat, g.lon as last_lon
   from fleet.vehicles v
   left join fleet.drivers rd on rd.id = v.assigned_driver_id
+  left join fleet.trailers ct on ct.current_vehicle_id = v.id and ct.status = 'Active'
   left join lateral (select ts, speed, lat, lon from fleet.gps_points p where p.vehicle_id = v.id
                      order by ts desc limit 1) g on true;
 
@@ -158,7 +162,8 @@ begin
   if v_id is null then
     insert into fleet.dispatches (ref, date, vehicle_id, driver_id, origin, destination, customer, product_line,
                                   tonnage, distance_km, revenue, driver_cost, toll_cost, other_cost, status, notes,
-                                  demand_type, requested_by, requester_contact, order_ref, required_date)
+                                  demand_type, requested_by, requester_contact, order_ref, required_date,
+                                  trailer_id, co_driver_id)
     values (p ->> 'ref', p ->> 'date', (p ->> 'vehicle_id')::integer, (p ->> 'driver_id')::integer,
             coalesce(p ->> 'origin', ''), coalesce(p ->> 'destination', ''), coalesce(p ->> 'customer', ''), v_prod,
             round(v_t::numeric, 3), coalesce((p ->> 'distance_km')::double precision, 0),
@@ -166,7 +171,8 @@ begin
             coalesce((p ->> 'toll_cost')::double precision, 0), coalesce((p ->> 'other_cost')::double precision, 0),
             'Planned', coalesce(p ->> 'notes', ''),  -- a new dispatch always starts Planned
             coalesce(p ->> 'demand_type', ''), coalesce(p ->> 'requested_by', ''),
-            coalesce(p ->> 'requester_contact', ''), coalesce(p ->> 'order_ref', ''), nullif(p ->> 'required_date', ''))
+            coalesce(p ->> 'requester_contact', ''), coalesce(p ->> 'order_ref', ''), nullif(p ->> 'required_date', ''),
+            nullif(p ->> 'trailer_id', '')::integer, nullif(p ->> 'co_driver_id', '')::integer)
     returning id into v_id;
   else
     update fleet.dispatches set ref = p ->> 'ref', date = p ->> 'date', vehicle_id = (p ->> 'vehicle_id')::integer,
@@ -184,7 +190,9 @@ begin
            requested_by = coalesce(p ->> 'requested_by', requested_by),
            requester_contact = coalesce(p ->> 'requester_contact', requester_contact),
            order_ref = coalesce(p ->> 'order_ref', order_ref),
-           required_date = case when p ? 'required_date' then nullif(p ->> 'required_date', '') else required_date end
+           required_date = case when p ? 'required_date' then nullif(p ->> 'required_date', '') else required_date end,
+           trailer_id = case when p ? 'trailer_id' then nullif(p ->> 'trailer_id', '')::integer else trailer_id end,
+           co_driver_id = case when p ? 'co_driver_id' then nullif(p ->> 'co_driver_id', '')::integer else co_driver_id end
      where id = v_id;
     if not found then raise exception 'Dispatch % not found', v_id; end if;
     select coalesce(jsonb_agg(to_jsonb(l)), '[]'::jsonb) into v_old from fleet.dispatch_lines l where dispatch_id = v_id;

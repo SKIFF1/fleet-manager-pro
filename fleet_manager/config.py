@@ -35,6 +35,11 @@ DEFAULT_SPEED_LIMIT = 80      # km/h, per-vehicle override in vehicle settings
 TRACK_SYNC_SECONDS = 60       # default live-tracking poll interval (changeable in Tracking services)
 TRACK_HTTP_TIMEOUT = 15       # seconds per request to a tracking service
 PRODUCT_LINES = ("Bananas", "Beverages", "Dry Goods", "Frozen", "Fresh Produce", "General")
+TRUCK_TYPES = ("Tractor_Horse", "Rigid_Truck")
+TRUCK_TYPE_LABELS = {"Tractor_Horse": "Horse (tractor unit)", "Rigid_Truck": "Rigid truck"}
+TRAILER_TYPES = ("Flatbed", "Tipper", "Lowbed", "Box", "Tanker")
+TRAILER_STATUSES = ("Active", "In workshop", "Retired")
+ASSET_PREFIX = {"Tractor_Horse": "HRS", "Rigid_Truck": "RGD", "trailer": "TRL"}
 VEHICLE_TYPES = ("Heavy duty", "Light duty", "Service van", "Utility")
 VEHICLE_STATUSES = ("Active", "In workshop", "Retired")
 UNITS = ("t", "kg", "L", "m\u00b3", "pallets", "cartons", "crates", "bags", "bunches", "units")
@@ -307,6 +312,16 @@ CREATE TABLE IF NOT EXISTS documents (
   entity_type TEXT DEFAULT 'general', entity_id INTEGER, filename TEXT DEFAULT '', mime TEXT DEFAULT '',
   size_bytes INTEGER DEFAULT 0, expiry_date TEXT, notes TEXT DEFAULT '', uploaded_by TEXT DEFAULT '',
   uploaded_at TEXT, source TEXT DEFAULT 'Office', external_id TEXT UNIQUE, content BLOB, storage_path TEXT);
+CREATE TABLE IF NOT EXISTS trailers (
+  id INTEGER PRIMARY KEY, asset_code TEXT UNIQUE NOT NULL, plate TEXT UNIQUE NOT NULL,
+  trailer_type TEXT DEFAULT 'Flatbed', chassis_no TEXT DEFAULT '', capacity_t REAL DEFAULT 0, axles INTEGER DEFAULT 3,
+  status TEXT DEFAULT 'Active', current_vehicle_id INTEGER REFERENCES vehicles(id) ON DELETE SET NULL,
+  home_depot TEXT DEFAULT '', notes TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS trailer_couplings (
+  id INTEGER PRIMARY KEY, trailer_id INTEGER NOT NULL REFERENCES trailers(id) ON DELETE CASCADE,
+  vehicle_id INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE, coupled_at TEXT NOT NULL,
+  uncoupled_at TEXT, dispatch_id INTEGER REFERENCES dispatches(id) ON DELETE SET NULL, reason TEXT DEFAULT '',
+  coupled_by TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS driver_assignments (
   id INTEGER PRIMARY KEY, vehicle_id INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
   driver_id INTEGER NOT NULL REFERENCES drivers(id) ON DELETE CASCADE, from_date TEXT NOT NULL, to_date TEXT,

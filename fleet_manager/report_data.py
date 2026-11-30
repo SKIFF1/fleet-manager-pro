@@ -59,7 +59,9 @@ def r_dispatch(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
     out = []
     for d in a.dispatch_rows(s, e, vid):
         c = a.costing(d)
-        out.append({"Ref": d["ref"], "Date": d["date"], "Vehicle": d["reg"], "Driver": d["driver"],
+        out.append({"Ref": d["ref"], "Date": d["date"], "Horse / truck code": d["horse_code"] or "",
+                    "Vehicle": d["reg"], "Trailer code": d["trailer_code"] or "", "Trailer plate": d["trailer_plate"] or "",
+                    "Driver": d["driver"], "Co-driver": d["co_driver"] or "",
                     "Route": f"{d['origin']} > {d['destination']}", "Product line": d["product_line"],
                     "Tonnes": d["tonnage"], "km": d["distance_km"], "Revenue": d["revenue"],
                     "Fuel (est)": c["fuel"], "Driver cost": d["driver_cost"], "Toll": d["toll_cost"],
@@ -153,16 +155,19 @@ def r_planned_actual(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]
     from .planning import variance
     out = []
     for r in a.db.q(
-            """SELECT d.date, d.ref, v.reg, dr.name AS driver, d.requested_by, d.order_ref, d.status, d.loaded_at,
+            """SELECT d.date, d.ref, v.reg, v.asset_code, dr.name AS driver, d.requested_by, d.order_ref, d.status,
+                      d.loaded_at, t.asset_code AS trailer_code, t.plate AS trailer_plate, co.name AS co_driver,
                       l.product, l.unit, l.quantity, l.weight_t, l.loaded_qty, l.loaded_weight_t
                FROM dispatch_lines l JOIN dispatches d ON d.id=l.dispatch_id
                JOIN vehicles v ON v.id=d.vehicle_id JOIN drivers dr ON dr.id=d.driver_id
+               LEFT JOIN trailers t ON t.id=d.trailer_id LEFT JOIN drivers co ON co.id=d.co_driver_id
                WHERE d.date BETWEEN ? AND ? AND (? IS NULL OR d.vehicle_id=?) AND d.status <> 'Cancelled'
                ORDER BY d.date, d.ref, l.line_no""", (s, e, vid, vid)):
         recorded = r["loaded_at"] is not None
         diff, pct, flag = variance(r["quantity"], r["loaded_qty"]) if recorded else (0.0, 0.0, "")
-        out.append({"Date": r["date"], "Ref": r["ref"], "Vehicle": r["reg"], "Driver": r["driver"],
-                    "Requested by": r["requested_by"] or "", "Order ref": r["order_ref"] or "",
+        out.append({"Date": r["date"], "Ref": r["ref"], "Horse / truck code": r["asset_code"] or "",
+                    "Vehicle": r["reg"], "Trailer code": r["trailer_code"] or "", "Trailer plate": r["trailer_plate"] or "",
+                    "Driver": r["driver"], "Co-driver": r["co_driver"] or "", "Requested by": r["requested_by"] or "", "Order ref": r["order_ref"] or "",
                     "Product": r["product"], "Unit": r["unit"], "Planned qty": r["quantity"] or 0.0,
                     "Loaded qty": (r["loaded_qty"] if r["loaded_qty"] is not None else r["quantity"] or 0.0)
                     if recorded else None,
@@ -218,6 +223,20 @@ def r_work_orders(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
     return out
 
 
+def r_couplings(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """Every trailer couple / uncouple / swap in the period (and couplings still in place)."""
+    from .assets import coupling_history
+    out = []
+    for c in coupling_history(a.db, vehicle_id=vid):
+        if not (s <= c["coupled_at"][:10] <= e or (c["uncoupled_at"] or "9999")[:10] >= s >= c["coupled_at"][:10]):
+            continue
+        out.append({"Trailer code": c["trailer_code"], "Trailer plate": c["trailer_plate"],
+                    "Horse code": c["horse_code"], "Horse plate": c["horse_plate"], "Coupled": c["coupled_at"][:16],
+                    "Uncoupled": (c["uncoupled_at"] or "")[:16] or "still coupled", "Dispatch": c["dispatch_ref"] or "",
+                    "Reason": c["reason"] or "", "By": c["coupled_by"] or ""})
+    return out
+
+
 def r_my_kpis(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
     """The KPIs the signed-in user picked (Dashboard > Choose KPIs), against the previous period. Fleet-wide."""
     from .kpis import scorecard
@@ -242,6 +261,7 @@ REPORTS: dict[str, ReportFn] = {
     "Dispatch register (tonnage, costing, flags)": r_dispatch,
     "Planned vs actual loaded": r_planned_actual,
     "Demand by requester (where loads come from)": r_demand,
+    "Trailer coupling history (swaps)": r_couplings,
     "Pre-dispatch checklist results": r_pre_dispatch,
     "Product line performance": r_product,
     "Driver performance": r_driver,

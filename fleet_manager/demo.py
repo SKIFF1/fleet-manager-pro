@@ -118,6 +118,7 @@ def _seed(db: Database) -> None:
     _trip_history(db, rnd, dids)
     _planning(db, rnd, vids, dids, customers)
     _workshop(db, vids)
+    _assets(db, vids, dids)
     for i, n in enumerate(["tendai", "farai", "blessing", "tatenda"]):
         db.x("UPDATE drivers SET email=? WHERE id=?", (f"{n}@drivers.example.com", dids[i]))
     fills = db.q("SELECT f.id, f.date, f.litres, f.cost, f.station, v.reg FROM fuel_logs f "
@@ -187,6 +188,31 @@ def _workshop(db: Database, vids: list[int]) -> None:
     workshop.set_status(db, wid, "Waiting parts", when=at(1.5))
     workshop.open_order(db, vids[3], "Defect", "Defect: Wipers smear", "Found on the pre-dispatch checklist.",
                         source="Checklist", priority="Low", when=at(1))
+
+
+def _assets(db: Database, vids: list[int], dids: list[int]) -> None:
+    """Asset codes, the Scania as a horse with trailers (one swap in its history), co-drivers on long trips."""
+    from . import assets
+    now = datetime.now()
+    horse = vids[2]  # Scania R450
+    for vid in vids:
+        ttype = "Tractor_Horse" if vid == horse else "Rigid_Truck"
+        db.x("UPDATE vehicles SET truck_type=?, asset_code=?, chassis_no=? WHERE id=?",
+             (ttype, assets.next_code(db, "HRS" if vid == horse else "RGD"), f"VIN{900000 + vid * 7919}", vid))
+    db.x("UPDATE vehicles SET capacity_t=0 WHERE id=?", (horse,))  # a horse carries nothing itself
+    tids = [db.x("""INSERT INTO trailers (asset_code, plate, trailer_type, chassis_no, capacity_t, axles, status, home_depot)
+                    VALUES (?,?,?,?,?,?,'Active','Harare')""",
+                 (assets.next_code(db, "TRL"), plate, kind, f"TCH{500000 + i * 311}", cap, axles))
+            for i, (plate, kind, cap, axles) in enumerate((("TRL 7781", "Flatbed", 30.0, 3), ("TRL 7782", "Tipper", 32.0, 3),
+                                                           ("TRL 7783", "Tanker", 28.0, 3)))]
+    stamp = lambda days: (now - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")  # noqa: E731
+    assets.couple(db, tids[1], horse, reason="Commissioned", when=stamp(60))
+    assets.couple(db, tids[0], horse, reason="Tipper to workshop: hydraulic leak", when=stamp(20))
+    db.x("UPDATE dispatches SET trailer_id=? WHERE vehicle_id=? AND date < ?", (tids[1], horse, stamp(20)[:10]))
+    db.x("UPDATE dispatches SET trailer_id=? WHERE vehicle_id=? AND date >= ?", (tids[0], horse, stamp(20)[:10]))
+    # long trips get a co-driver (the next driver in the list)
+    for d in db.q("SELECT id, driver_id FROM dispatches WHERE distance_km >= 800"):
+        db.x("UPDATE dispatches SET co_driver_id=? WHERE id=?", (dids[(dids.index(d["driver_id"]) + 1) % len(dids)], d["id"]))
 
 
 def _receipt_pdf(f: dict) -> bytes:

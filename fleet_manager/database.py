@@ -139,6 +139,8 @@ class Database:
             ("speed_limit_kmh", "REAL DEFAULT 80"), ("home_depot", "TEXT DEFAULT ''"), ("notes", "TEXT DEFAULT ''"),
             ("provider_id", "INTEGER REFERENCES tracking_providers(id) ON DELETE SET NULL"),
             ("assigned_driver_id", "INTEGER REFERENCES drivers(id) ON DELETE SET NULL"),
+            ("asset_code", "TEXT DEFAULT ''"), ("truck_type", "TEXT DEFAULT 'Rigid_Truck'"),
+            ("chassis_no", "TEXT DEFAULT ''"),
         ),
         "drivers": (("email", "TEXT DEFAULT ''"),),
         "dispatches": (("customer", "TEXT DEFAULT ''"), ("notes", "TEXT DEFAULT ''"), ("started_at", "TEXT"),
@@ -146,7 +148,9 @@ class Database:
                        ("demand_type", "TEXT DEFAULT ''"), ("requested_by", "TEXT DEFAULT ''"),
                        ("requester_contact", "TEXT DEFAULT ''"), ("order_ref", "TEXT DEFAULT ''"),
                        ("required_date", "TEXT"), ("loaded_t", "REAL"), ("loaded_at", "TEXT"),
-                       ("loaded_by", "TEXT DEFAULT ''")),
+                       ("loaded_by", "TEXT DEFAULT ''"),
+                       ("trailer_id", "INTEGER REFERENCES trailers(id) ON DELETE SET NULL"),
+                       ("co_driver_id", "INTEGER REFERENCES drivers(id) ON DELETE SET NULL")),
         "fuel_logs": (("driver_id", "INTEGER REFERENCES drivers(id)"), ("source", "TEXT DEFAULT 'Office'"),
                       ("external_id", "TEXT")),
         "trip_sheets": (("source", "TEXT DEFAULT 'Office'"), ("external_id", "TEXT")),
@@ -173,6 +177,10 @@ class Database:
                     self.con.execute(_pg_ddl(stmt) if self.kind == "postgres" else stmt)
         for table in ("fuel_logs", "trip_sheets"):  # UNIQUE cannot be added with ALTER TABLE in SQLite
             self.con.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{table}_ext ON {table}(external_id)")
+        from .assets import backfill_asset_codes  # trucks from before asset codes get one (HRS-001, RGD-001...)
+        backfill_asset_codes(self)
+        self.con.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_vehicles_asset ON vehicles(asset_code) "
+                         "WHERE asset_code <> ''")
         if self.kind == "sqlite":
             self.con.commit()
 
@@ -289,11 +297,11 @@ class Database:
 
 
 # tables in foreign-key order, for copying a database to another server
-COPY_ORDER = ("app_settings", "users", "tracking_providers", "drivers", "vehicles", "customers", "dispatches",
+COPY_ORDER = ("app_settings", "users", "tracking_providers", "drivers", "vehicles", "trailers", "customers", "dispatches",
               "dispatch_lines", "dispatch_stops",
               "fuel_logs", "service_logs", "gps_points", "tracking_devices", "vehicle_updates", "trip_sheets",
               "trip_activities", "driver_training", "dispatch_checks", "dispatch_handover", "documents",
-              "mobile_imports", "driver_assignments", "work_orders")
+              "mobile_imports", "driver_assignments", "work_orders", "trailer_couplings")
 
 
 def copy_database(src: Database, dst: Database, progress: Any = None) -> dict[str, int]:

@@ -2,17 +2,33 @@
 -- Installed together with android_api.sql by "Enable Android access". The report rules match the Windows app
 -- (fleet_manager/analysis.py and Analytics.vehicle_kpis); tests compare both on the same data.
 
+-- next free asset code for a prefix (HRS / RGD / TRL), as assets.next_code on Windows
+create or replace function fleet.next_asset_code(p_prefix text) returns text language sql stable as $$
+  select p_prefix || '-' || lpad((coalesce(max(substring(c from '-(\d+)$')::integer), 0) + 1)::text, 3, '0')
+  from (select asset_code as c from fleet.vehicles union all select asset_code from fleet.trailers) codes
+  where c like p_prefix || '-%' and c ~ ('^' || p_prefix || '-\d+$')
+$$;
+
 create or replace function fleet.save_vehicle(p jsonb) returns integer language plpgsql as $$
 declare
   v_id integer := nullif(p ->> 'id', '')::integer;
   v_reg text := upper(trim(coalesce(p ->> 'reg', '')));
+  v_type text := coalesce(nullif(p ->> 'truck_type', ''), 'Rigid_Truck');
+  v_code text := upper(trim(coalesce(p ->> 'asset_code', '')));
 begin
   perform fleet.require_office();
-  if v_reg = '' then raise exception 'Registration is required'; end if;
+  if v_reg = '' then raise exception 'Plate number is required'; end if;
+  if v_type not in ('Tractor_Horse', 'Rigid_Truck') then raise exception 'Unknown truck type %', v_type; end if;
+  if v_code <> '' and v_code !~ '^[A-Z]{2,4}-\d{3,5}$' then
+    raise exception 'Asset code: 2-4 letters, a dash and a number, e.g. HRS-001';
+  end if;
   if v_id is null then
-    insert into fleet.vehicles (reg, model, vehicle_type, capacity_t, odometer, home_depot, tracker_id,
-                                speed_limit_kmh, licence_expiry, insurance_expiry, cof_expiry, status)
-    values (v_reg, coalesce(p ->> 'model', ''), coalesce(nullif(p ->> 'vehicle_type', ''), 'Heavy duty'),
+    if v_code = '' then
+      v_code := fleet.next_asset_code(case when v_type = 'Tractor_Horse' then 'HRS' else 'RGD' end);
+    end if;
+    insert into fleet.vehicles (reg, asset_code, truck_type, model, vehicle_type, capacity_t, odometer, home_depot,
+                                tracker_id, speed_limit_kmh, licence_expiry, insurance_expiry, cof_expiry, status)
+    values (v_reg, v_code, v_type, coalesce(p ->> 'model', ''), coalesce(nullif(p ->> 'vehicle_type', ''), 'Heavy duty'),
             coalesce(nullif(p ->> 'capacity_t', '')::double precision, 0),
             coalesce(nullif(p ->> 'odometer', '')::double precision, 0), coalesce(p ->> 'home_depot', ''),
             coalesce(p ->> 'tracker_id', ''), coalesce(nullif(p ->> 'speed_limit_kmh', '')::double precision, 80),
@@ -23,6 +39,8 @@ begin
     values (v_id, to_char(now(), 'YYYY-MM-DD HH24:MI:SS'), 'Note', 'Vehicle added from the Android app', fleet.actor());
   else
     update fleet.vehicles set reg = v_reg, model = coalesce(p ->> 'model', model),
+           asset_code = coalesce(nullif(v_code, ''), asset_code),
+           truck_type = coalesce(nullif(p ->> 'truck_type', ''), truck_type),
            vehicle_type = coalesce(nullif(p ->> 'vehicle_type', ''), vehicle_type),
            capacity_t = coalesce(nullif(p ->> 'capacity_t', '')::double precision, capacity_t),
            -- the odometer only moves forward
@@ -39,7 +57,7 @@ begin
   end if;
   return v_id;
 exception when unique_violation then
-  raise exception 'Registration % is already in the fleet', v_reg;
+  raise exception 'Plate % or asset code % is already in the fleet', v_reg, v_code;
 end $$;
 
 create or replace function fleet.save_driver(p jsonb) returns integer language plpgsql as $$
@@ -315,7 +333,7 @@ begin
   return jsonb_build_object('title', p_name, 'start', p_start, 'end', p_end, 'columns', to_jsonb(cols), 'rows', r);
 end $$;
 
-grant execute on function fleet.save_vehicle(jsonb), fleet.save_driver(jsonb), fleet.trip_behaviour(integer),
+grant execute on function fleet.next_asset_code(text), fleet.save_vehicle(jsonb), fleet.save_driver(jsonb), fleet.trip_behaviour(integer),
   fleet.rating(double precision), fleet.truck_figures(text, text, integer), fleet.report(text, text, text, integer)
   to authenticated;
 revoke execute on function fleet.save_vehicle(jsonb), fleet.save_driver(jsonb), fleet.trip_behaviour(integer),

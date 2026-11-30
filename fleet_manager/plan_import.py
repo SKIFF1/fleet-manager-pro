@@ -19,7 +19,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from . import planning
+from . import assets, planning
 from .config import APP_NAME, DEMAND_TYPES, PRODUCT_LINES, UNITS
 from .database import Database
 
@@ -27,8 +27,10 @@ from .database import Database
 COLUMNS = (
     ("Date", "date", 12, True, "Dispatch date, e.g. 2026-12-01"),
     ("Dispatch ref", "ref", 16, False, "Optional. Rows with the same ref are one dispatch; empty: one per date + truck"),
-    ("Truck", "truck", 12, True, "Registration, as in Fleet"),
+    ("Truck", "truck", 12, True, "Horse / truck asset code (HRS-001) or plate"),
+    ("Trailer", "trailer", 12, False, "Trailer asset code (TRL-001) or plate; empty: the trailer coupled to the horse"),
     ("Driver", "driver", 18, False, "Empty: the truck's regular driver"),
+    ("Co-driver", "co_driver", 18, False, "Optional second driver"),
     ("From", "origin", 14, False, "Loading point / depot"),
     ("Customer", "customer", 22, False, "Delivery stop: customer (new names are added to Customers)"),
     ("Delivery location", "location", 20, False, "Town, site or address of the stop"),
@@ -56,10 +58,14 @@ class PlannedDispatch:
     ref: str
     date: str
     vehicle_id: int
-    reg: str
+    reg: str  # shown as "HRS-001 · ABC 1234"
     driver_id: int | None
     driver: str
     header: dict[str, Any]
+    trailer_id: int | None = None
+    trailer: str = ""
+    co_driver_id: int | None = None
+    co_driver: str = ""
     stops: list[dict[str, str]] = field(default_factory=list)
     lines: list[dict[str, Any]] = field(default_factory=list)
     rows: list[int] = field(default_factory=list)  # sheet rows it came from
@@ -84,13 +90,15 @@ def write_template(db: Database, path: Path | str) -> Path:
         ws.column_dimensions[get_column_letter(c)].width = width
     ws.freeze_panes = "A2"
 
-    trucks = [r["reg"] for r in db.q("SELECT reg FROM vehicles WHERE status <> 'Retired' ORDER BY reg")]
+    trucks = [r["asset_code"] or r["reg"] for r in db.q(
+        "SELECT asset_code, reg FROM vehicles WHERE status <> 'Retired' ORDER BY asset_code, reg")]
+    trailers = [r["asset_code"] for r in db.q("SELECT asset_code FROM trailers WHERE status = 'Active' ORDER BY asset_code")]
     drivers = [r["name"] for r in db.q("SELECT name FROM drivers WHERE status = 'Active' ORDER BY name")]
     customers = [r["name"] for r in db.q("SELECT name FROM customers WHERE status = 'Active' ORDER BY name")]
     lists = wb.create_sheet("Lists")
     for c, (title, values) in enumerate((("Trucks", trucks), ("Drivers", drivers), ("Products", list(PRODUCT_LINES)),
                                          ("Units", list(UNITS)), ("Demand types", list(DEMAND_TYPES)),
-                                         ("Customers", customers)), start=1):
+                                         ("Customers", customers), ("Trailers", trailers)), start=1):
         lists.cell(row=1, column=c, value=title).font = head_font
         for r, v in enumerate(values, start=2):
             lists.cell(row=r, column=c, value=v)
@@ -107,8 +115,10 @@ def write_template(db: Database, path: Path | str) -> Path:
         dv.add(f"{letter}2:{letter}2000")
         ws.add_data_validation(dv)
 
-    pick("truck", 1, len(trucks), True)
+    pick("truck", 1, len(trucks), False)  # asset codes listed; a plate is accepted too
+    pick("trailer", 7, len(trailers), False)
     pick("driver", 2, len(drivers), True)
+    pick("co_driver", 2, len(drivers), True)
     pick("product", 3, len(PRODUCT_LINES), False)  # new product names are allowed
     pick("unit", 4, len(UNITS), True)
     pick("demand_type", 5, len(DEMAND_TYPES), True)
@@ -206,8 +216,21 @@ def read_plan(db: Database, path: Path | str) -> tuple[list[PlannedDispatch], li
     if missing:
         return [], [(1, "Missing column(s): " + ", ".join(missing) + ". Use the template (Dispatches > More).")]
 
-    trucks = {r["reg"].replace(" ", "").upper(): r for r in db.q("SELECT id, reg, capacity_t, status, assigned_driver_id "
-                                                                    "FROM vehicles")}
+    def keyed(rows: list[Any], plate: str) -> dict[str, Any]:  # by asset code and by plate, spaces / case ignored
+        out = {}
+        for r in rows:
+            for k in (r["asset_code"], r[plate]):
+                if k:
+                    out[k.replace(" ", "").upper()] = r
+        return out
+
+    vehicle_rows = db.q("SELECT id, asset_code, reg, truck_type, capacity_t, status, assigned_driver_id FROM vehicles")
+    trailer_rows = db.q("SELECT id, asset_code, plate, capacity_t, status, current_vehicle_id FROM trailers")
+    trucks, trailers = keyed(vehicle_rows, "reg"), keyed(trailer_rows, "plate")
+    coupled = {r["current_vehicle_id"]: r for r in trailer_rows if r["current_vehicle_id"] and r["status"] == "Active"}
+    truck_label = {r["id"]: assets.unit_label(r["asset_code"], r["reg"]) for r in vehicle_rows}
+    trailer_label = {r["id"]: assets.unit_label(r["asset_code"], r["plate"]) for r in trailer_rows}
+    trailer_cap = {r["id"]: r["capacity_t"] or 0 for r in trailer_rows}
     drivers = {r["name"].strip().lower(): r for r in db.q("SELECT id, name, status FROM drivers")}
     driver_names = {r["id"]: r["name"] for r in drivers.values()}
     used_refs = {r["ref"].lower() for r in db.q("SELECT ref FROM dispatches")}
@@ -226,7 +249,23 @@ def read_plan(db: Database, path: Path | str) -> tuple[list[PlannedDispatch], li
         if not truck:
             problems.append((n, f"Truck '{_text(v.get('truck'))}' is not in the fleet."))
         elif truck["status"] == "Retired":
-            problems.append((n, f"Truck {truck['reg']} is retired."))
+            problems.append((n, f"Truck {truck_label[truck['id']]} is retired."))
+        tname = _text(v.get("trailer"))
+        trailer = trailers.get(tname.replace(" ", "").upper()) if tname else None
+        if tname and not trailer:
+            problems.append((n, f"Trailer '{tname}' is not in Trailers."))
+        elif trailer and trailer["status"] != "Active":
+            problems.append((n, f"Trailer {trailer_label[trailer['id']]} is {trailer['status'].lower()}."))
+        elif trailer and truck and truck["truck_type"] != "Tractor_Horse":
+            problems.append((n, f"{truck_label[truck['id']]} is a rigid truck; only a horse pulls a trailer."))
+        if not tname and truck and truck["truck_type"] == "Tractor_Horse":
+            trailer = coupled.get(truck["id"])  # the trailer on the horse now
+        co_name = _text(v.get("co_driver"))
+        co = drivers.get(co_name.lower()) if co_name else None
+        if co_name and not co:
+            problems.append((n, f"Co-driver '{co_name}' is not in Drivers."))
+        elif co and co["status"] != "Active":
+            problems.append((n, f"Co-driver {co['name']} is {co['status'].lower()}."))
         dname = _text(v.get("driver"))
         if dname:
             drv = drivers.get(dname.lower())
@@ -241,7 +280,9 @@ def read_plan(db: Database, path: Path | str) -> tuple[list[PlannedDispatch], li
                               f"{day}|{truck['id']}" if truck and day else "")
             driver_id = same.driver_id if same else truck["assigned_driver_id"] if truck else None
             if truck and not driver_id:
-                problems.append((n, f"No driver given and {truck['reg']} has no regular driver."))
+                problems.append((n, f"No driver given and {truck_label[truck['id']]} has no regular driver."))
+        if co and driver_id and co["id"] == driver_id:
+            problems.append((n, "The co-driver must be a different person from the driver."))
         product = _text(v.get("product"))
         if not product:
             problems.append((n, "Product is empty."))
@@ -274,7 +315,7 @@ def read_plan(db: Database, path: Path | str) -> tuple[list[PlannedDispatch], li
         if d is None:
             if not ref:  # same naming as the dispatch form, one number per truck and day
                 auto_n[day] = auto_n.get(day, 0) + 1
-                ref = f"DSP-{day[2:4]}{day[5:7]}{day[8:10]}-{truck['reg'].replace(' ', '')}"
+                ref = f"DSP-{day[2:4]}{day[5:7]}{day[8:10]}-{(truck['asset_code'] or truck['reg']).replace(' ', '')}"
                 while ref.lower() in used_refs:
                     ref = f"{ref}-{auto_n[day]}"
                     auto_n[day] += 1
@@ -283,8 +324,10 @@ def read_plan(db: Database, path: Path | str) -> tuple[list[PlannedDispatch], li
                 continue
             used_refs.add(ref.lower())
             d = groups[key] = PlannedDispatch(
-                ref=ref, date=day, vehicle_id=truck["id"], reg=truck["reg"], driver_id=driver_id,
-                driver=driver_names.get(driver_id, ""), header={
+                ref=ref, date=day, vehicle_id=truck["id"], reg=truck_label[truck["id"]], driver_id=driver_id,
+                driver=driver_names.get(driver_id, ""), trailer_id=trailer["id"] if trailer else None,
+                trailer=trailer_label[trailer["id"]] if trailer else "", co_driver_id=co["id"] if co else None,
+                co_driver=co["name"] if co else "", header={
                     "origin": _text(v.get("origin")), "demand_type": demand_type,
                     "requested_by": _text(v.get("requested_by")),
                     "requester_contact": _text(v.get("requester_contact")), "order_ref": _text(v.get("order_ref")),
@@ -292,7 +335,13 @@ def read_plan(db: Database, path: Path | str) -> tuple[list[PlannedDispatch], li
                     "revenue": _number(v.get("revenue")) or 0.0, "notes": _text(v.get("notes"))})
         else:
             if d.vehicle_id != truck["id"]:
-                problems.append((n, f"Dispatch {d.ref} is on {d.reg} in an earlier row, not {truck['reg']}."))
+                problems.append((n, f"Dispatch {d.ref} is on {d.reg} in an earlier row, not {truck_label[truck['id']]}."))
+                continue
+            if tname and trailer and trailer["id"] != d.trailer_id:
+                problems.append((n, f"Dispatch {d.ref} has trailer {d.trailer or 'none'} in an earlier row."))
+                continue
+            if co and co["id"] != d.co_driver_id:
+                problems.append((n, f"Dispatch {d.ref} has co-driver {d.co_driver or 'none'} in an earlier row."))
                 continue
             if dname and driver_id != d.driver_id:
                 problems.append((n, f"Dispatch {d.ref} has driver {d.driver} in an earlier row."))
@@ -317,11 +366,14 @@ def read_plan(db: Database, path: Path | str) -> tuple[list[PlannedDispatch], li
         d.rows.append(n)
     wb.close()
 
-    caps = {r["id"]: r["capacity_t"] or 0 for r in trucks.values()}
+    caps = {r["id"]: r["capacity_t"] or 0 for r in vehicle_rows}
+    horses = {r["id"] for r in vehicle_rows if r["truck_type"] == "Tractor_Horse"}
     for d in groups.values():
-        cap = caps.get(d.vehicle_id, 0)
+        cap = trailer_cap.get(d.trailer_id) or caps.get(d.vehicle_id, 0)
         if cap and d.tonnes > cap:
             d.warnings.append(f"{d.tonnes:g} t is over the {cap:g} t capacity")
+        if d.vehicle_id in horses and not d.trailer_id:
+            d.warnings.append("horse without a trailer")
     if not groups and not problems:
         problems.append((2, "No plan rows found under the header."))
     return list(groups.values()), problems
@@ -336,6 +388,7 @@ def import_plan(db: Database, plan: list[PlannedDispatch]) -> list[int]:
             stops = d.stops
             last = stops[-1] if stops else {}
             values = {"ref": d.ref, "date": d.date, "vehicle_id": d.vehicle_id, "driver_id": d.driver_id,
+                      "trailer_id": d.trailer_id, "co_driver_id": d.co_driver_id,
                       "origin": d.header["origin"], "destination": last.get("location") or last.get("customer") or "",
                       "customer": ", ".join(dict.fromkeys(s["customer"] for s in stops if s["customer"])),
                       "product_line": (lambda p: p[0] if len(p) == 1 else "Mixed")(
