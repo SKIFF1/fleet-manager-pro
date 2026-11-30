@@ -41,7 +41,8 @@ MGMT_SQL_FILE = Path(__file__).resolve().parent / "android_mgmt.sql"  # reports,
 # driver app inbox (public.mobile_submissions + storage bucket); bundled as supabase/ next to fleet_manager/
 DRIVER_SQL_FILE = Path(__file__).resolve().parent.parent / "supabase" / "mobile_schema.sql"
 # functions added in later versions: if one is missing, "Enable Android access" must be pressed again
-LATEST = ("fleet.countersign(integer,boolean,text)", "fleet.report(text,text,text,integer)", "fleet.dispatch_gate()")
+LATEST = ("fleet.countersign(integer,boolean,text)", "fleet.report(text,text,text,integer)", "fleet.dispatch_gate()",
+          "fleet.record_loaded(integer,jsonb,text)", "fleet.set_regular_driver(integer,integer)")
 ROLES = ("office", "admin")
 
 

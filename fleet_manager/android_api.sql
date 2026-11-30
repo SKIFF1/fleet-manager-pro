@@ -38,7 +38,8 @@ begin
   foreach t in array array['vehicles', 'drivers', 'customers', 'dispatches', 'dispatch_lines', 'dispatch_stops',
                            'fuel_logs', 'service_logs',
                            'gps_points', 'vehicle_updates', 'trip_sheets', 'trip_activities', 'driver_training',
-                           'dispatch_checks', 'dispatch_handover', 'documents'] loop
+                           'dispatch_checks', 'dispatch_handover', 'documents', 'driver_assignments',
+                           'work_orders'] loop
     execute format('alter table fleet.%I enable row level security', t);
     execute format('drop policy if exists office_all on fleet.%I', t);
     execute format('create policy office_all on fleet.%I for all to authenticated '
@@ -99,9 +100,10 @@ create or replace view fleet.v_dispatches with (security_invoker = true) as
 create or replace view fleet.v_vehicles with (security_invoker = true) as
   select v.id, v.reg, v.model, v.vehicle_type, v.capacity_t, v.odometer, v.status, v.home_depot, v.tracker_id,
          v.licence_expiry, v.insurance_expiry, v.cof_expiry, v.last_service_km, v.service_interval_km,
-         v.last_service_date, v.service_interval_days,
+         v.last_service_date, v.service_interval_days, v.assigned_driver_id, rd.name as regular_driver,
          g.ts as last_fix, g.speed as last_speed, g.lat as last_lat, g.lon as last_lon
   from fleet.vehicles v
+  left join fleet.drivers rd on rd.id = v.assigned_driver_id
   left join lateral (select ts, speed, lat, lon from fleet.gps_points p where p.vehicle_id = v.id
                      order by ts desc limit 1) g on true;
 
@@ -138,6 +140,7 @@ declare
   v_lines jsonb := coalesce(p -> 'lines', '[]'::jsonb);
   v_t double precision;
   v_prod text;
+  v_old jsonb := '[]'::jsonb;  -- lines before this save: their stop and actual loaded figures are kept
 begin
   perform fleet.require_office();
   if coalesce(p ->> 'ref', '') = '' or (p ->> 'vehicle_id') is null or (p ->> 'driver_id') is null then
@@ -154,13 +157,16 @@ begin
     into v_t, v_prod from jsonb_array_elements(v_lines) l;
   if v_id is null then
     insert into fleet.dispatches (ref, date, vehicle_id, driver_id, origin, destination, customer, product_line,
-                                  tonnage, distance_km, revenue, driver_cost, toll_cost, other_cost, status, notes)
+                                  tonnage, distance_km, revenue, driver_cost, toll_cost, other_cost, status, notes,
+                                  demand_type, requested_by, requester_contact, order_ref, required_date)
     values (p ->> 'ref', p ->> 'date', (p ->> 'vehicle_id')::integer, (p ->> 'driver_id')::integer,
             coalesce(p ->> 'origin', ''), coalesce(p ->> 'destination', ''), coalesce(p ->> 'customer', ''), v_prod,
             round(v_t::numeric, 3), coalesce((p ->> 'distance_km')::double precision, 0),
             coalesce((p ->> 'revenue')::double precision, 0), coalesce((p ->> 'driver_cost')::double precision, 0),
             coalesce((p ->> 'toll_cost')::double precision, 0), coalesce((p ->> 'other_cost')::double precision, 0),
-            'Planned', coalesce(p ->> 'notes', ''))  -- a new dispatch always starts Planned
+            'Planned', coalesce(p ->> 'notes', ''),  -- a new dispatch always starts Planned
+            coalesce(p ->> 'demand_type', ''), coalesce(p ->> 'requested_by', ''),
+            coalesce(p ->> 'requester_contact', ''), coalesce(p ->> 'order_ref', ''), nullif(p ->> 'required_date', ''))
     returning id into v_id;
   else
     update fleet.dispatches set ref = p ->> 'ref', date = p ->> 'date', vehicle_id = (p ->> 'vehicle_id')::integer,
@@ -172,17 +178,72 @@ begin
            driver_cost = coalesce((p ->> 'driver_cost')::double precision, 0),
            toll_cost = coalesce((p ->> 'toll_cost')::double precision, 0),
            other_cost = coalesce((p ->> 'other_cost')::double precision, 0),
-           status = coalesce(nullif(p ->> 'status', ''), status), notes = coalesce(p ->> 'notes', '')
+           status = coalesce(nullif(p ->> 'status', ''), status), notes = coalesce(p ->> 'notes', ''),
+           -- demand fields: only changed when sent (older app versions do not send them)
+           demand_type = coalesce(p ->> 'demand_type', demand_type),
+           requested_by = coalesce(p ->> 'requested_by', requested_by),
+           requester_contact = coalesce(p ->> 'requester_contact', requester_contact),
+           order_ref = coalesce(p ->> 'order_ref', order_ref),
+           required_date = case when p ? 'required_date' then nullif(p ->> 'required_date', '') else required_date end
      where id = v_id;
     if not found then raise exception 'Dispatch % not found', v_id; end if;
+    select coalesce(jsonb_agg(to_jsonb(l)), '[]'::jsonb) into v_old from fleet.dispatch_lines l where dispatch_id = v_id;
     delete from fleet.dispatch_lines where dispatch_id = v_id;
   end if;
-  insert into fleet.dispatch_lines (dispatch_id, line_no, product, description, unit, quantity, weight_t, notes)
+  insert into fleet.dispatch_lines (dispatch_id, line_no, product, description, unit, quantity, weight_t, notes,
+                                    stop_no, loaded_qty, loaded_weight_t)
   select v_id, x.ord::integer, x.l ->> 'product', coalesce(x.l ->> 'description', ''), coalesce(x.l ->> 'unit', 't'),
          coalesce((x.l ->> 'quantity')::double precision, 0), coalesce((x.l ->> 'weight_t')::double precision, 0),
-         coalesce(x.l ->> 'notes', '')
-    from jsonb_array_elements(v_lines) with ordinality as x(l, ord);
+         coalesce(x.l ->> 'notes', ''),
+         coalesce((o ->> 'stop_no')::integer, 1),
+         case when o ->> 'product' = x.l ->> 'product' then (o ->> 'loaded_qty')::double precision end,
+         case when o ->> 'product' = x.l ->> 'product' then (o ->> 'loaded_weight_t')::double precision end
+    from jsonb_array_elements(v_lines) with ordinality as x(l, ord)
+    left join lateral (select e as o from jsonb_array_elements(v_old) e
+                        where (e ->> 'line_no')::integer = x.ord::integer limit 1) prev on true;
   return v_id;
+end $$;
+
+-- actual loaded at Start trip: [{line_no, loaded_qty, loaded_weight_t}], before the trip leaves (as on Windows)
+create or replace function fleet.record_loaded(p_id integer, p_lines jsonb, p_at text) returns double precision
+language plpgsql as $$
+declare v_total double precision;
+begin
+  perform fleet.require_office();
+  if not exists (select 1 from fleet.dispatches where id = p_id and status in ('Planned', 'In transit')) then
+    raise exception 'Actual loaded can only be recorded on a planned or started trip';
+  end if;
+  update fleet.dispatch_lines l set loaded_qty = (x ->> 'loaded_qty')::double precision,
+         loaded_weight_t = round(((x ->> 'loaded_weight_t')::double precision)::numeric, 3)
+    from jsonb_array_elements(coalesce(p_lines, '[]'::jsonb)) x
+   where l.dispatch_id = p_id and l.line_no = (x ->> 'line_no')::integer;
+  select coalesce(sum(coalesce(loaded_weight_t, weight_t)), 0) into v_total from fleet.dispatch_lines
+   where dispatch_id = p_id;
+  update fleet.dispatches set loaded_t = round(v_total::numeric, 3), loaded_at = p_at, loaded_by = fleet.actor()
+   where id = p_id;
+  return v_total;
+end $$;
+
+-- a truck's regular driver, with history; a driver is the regular driver of one truck at a time
+create or replace function fleet.set_regular_driver(p_vehicle integer, p_driver integer) returns void
+language plpgsql as $$
+declare v_day text := to_char(now(), 'YYYY-MM-DD');
+begin
+  perform fleet.require_office();
+  if (select assigned_driver_id from fleet.vehicles where id = p_vehicle) is not distinct from p_driver then return; end if;
+  update fleet.driver_assignments set to_date = v_day where vehicle_id = p_vehicle and to_date is null;
+  if p_driver is not null then
+    update fleet.driver_assignments set to_date = v_day
+     where to_date is null and vehicle_id in (select id from fleet.vehicles where assigned_driver_id = p_driver);
+    update fleet.vehicles set assigned_driver_id = null where assigned_driver_id = p_driver;
+    insert into fleet.driver_assignments (vehicle_id, driver_id, from_date, assigned_by)
+    values (p_vehicle, p_driver, v_day, fleet.actor());
+  end if;
+  update fleet.vehicles set assigned_driver_id = p_driver where id = p_vehicle;
+  insert into fleet.vehicle_updates (vehicle_id, ts, kind, message, author)
+  values (p_vehicle, to_char(now(), 'YYYY-MM-DD HH24:MI:SS'), 'Note',
+          coalesce('Regular driver: ' || (select name from fleet.drivers where id = p_driver), 'Regular driver removed'),
+          fleet.actor());
 end $$;
 
 create or replace function fleet.start_trip(p_id integer, p_at text) returns void language plpgsql as $$
@@ -363,7 +424,8 @@ grant execute on function fleet.is_office(), fleet.actor(), fleet.company_name()
   double precision, double precision, boolean, text), fleet.ensure_checks(integer),
   fleet.set_check(integer, text, text, text, text), fleet.tick_all(integer, text, text),
   fleet.countersign(integer, boolean, text), fleet.add_document(jsonb),
-  fleet.add_fuel(jsonb), fleet.document_content(integer), fleet.dashboard(text) to authenticated;
+  fleet.add_fuel(jsonb), fleet.document_content(integer), fleet.dashboard(text),
+  fleet.record_loaded(integer, jsonb, text), fleet.set_regular_driver(integer, integer) to authenticated;
 revoke execute on all functions in schema fleet from anon;
 
 -- Storage: office accounts may upload and read anything in the private bucket

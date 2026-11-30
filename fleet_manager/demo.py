@@ -116,6 +116,8 @@ def _seed(db: Database) -> None:
         names.setdefault(s[0], []).append(s[3])
     db.many("UPDATE dispatches SET customer=? WHERE id=?", [(", ".join(v), k) for k, v in names.items()])
     _trip_history(db, rnd, dids)
+    _planning(db, rnd, vids, dids, customers)
+    _workshop(db, vids)
     for i, n in enumerate(["tendai", "farai", "blessing", "tatenda"]):
         db.x("UPDATE drivers SET email=? WHERE id=?", (f"{n}@drivers.example.com", dids[i]))
     fills = db.q("SELECT f.id, f.date, f.litres, f.cost, f.station, v.reg FROM fuel_logs f "
@@ -126,6 +128,65 @@ def _seed(db: Database) -> None:
     if not db.one("SELECT 1 AS x FROM tracking_providers"):
         db.x("INSERT INTO tracking_providers (name, kind, enabled, is_primary) VALUES ('Demo simulator', 'simulator', 1, 1)")
     db.log_update(vids[1], "Status", "Status changed from Active to In workshop - brake pads and clutch")
+
+
+def _planning(db: Database, rnd: random.Random, vids: list[int], dids: list[int],
+              customers: list[tuple[str, str]]) -> None:
+    """Regular drivers, where each load's demand came from, and what was actually loaded on started trips."""
+    from .planning import set_regular_driver
+    start = (date.today() - timedelta(days=90)).isoformat()
+    for vid, did in zip(vids, dids):
+        set_regular_driver(db, vid, did, start)
+    requesters = [("Customer order", name, "Receiving clerk") for name, _ in customers] + [
+        ("Branch / depot transfer", "Bulawayo branch", "Branch manager 0712 445 210"),
+        ("Stock replenishment", "Mutare depot", "Stores 0773 118 902"),
+        ("Internal request", "Sales department", "Sales desk ext 204")]
+    for d in db.q("SELECT id, date, status, customer FROM dispatches ORDER BY id"):
+        kind, who, contact = rnd.choice(requesters)
+        if kind == "Customer order" and d["customer"]:
+            who = d["customer"].split(", ")[0]
+        required = (date.fromisoformat(d["date"]) + timedelta(days=rnd.choice((0, 1, 1, 2)))).isoformat()
+        db.x("""UPDATE dispatches SET demand_type=?, requested_by=?, requester_contact=?, order_ref=?, required_date=?
+                WHERE id=?""", (kind, who, contact, f"PO-{40000 + d['id'] * 7}", required, d["id"]))
+        if d["status"] in ("In transit", "Completed"):  # loaded at Start trip: mostly as planned, sometimes short
+            for line in db.q("SELECT id, unit, quantity, weight_t FROM dispatch_lines WHERE dispatch_id=?", (d["id"],)):
+                factor = 1.0 if rnd.random() < 0.7 else rnd.choice((0.95, 0.97, 0.98, 1.02))
+                db.x("UPDATE dispatch_lines SET loaded_qty=?, loaded_weight_t=? WHERE id=?",
+                     (round(line["quantity"] * factor, 3), round(line["weight_t"] * factor, 3), line["id"]))
+            db.x("""UPDATE dispatches SET loaded_at=date || ' 07:30:00', loaded_by='Fleet controller',
+                    loaded_t=(SELECT SUM(loaded_weight_t) FROM dispatch_lines WHERE dispatch_id=dispatches.id)
+                    WHERE id=?""", (d["id"],))
+
+
+def _workshop(db: Database, vids: list[int]) -> None:
+    """A month of workshop jobs: some on time, one late, one in progress (the truck already in the workshop)."""
+    from . import workshop
+    now = datetime.now()
+
+    def at(days: float) -> str:
+        return (now - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+
+    def due(days: float) -> str:
+        return (now - timedelta(days=days)).date().isoformat()
+
+    history = [  # (truck, kind, job, opened days ago, due days ago, started, done, labour, parts, off road)
+        (0, "Tyres", "Replace two rear tyres", 28, 26, 27, 26.5, 40, 520, True),
+        (2, "Repair", "Air leak on trailer brake line", 21, 19, 20.5, 20, 60, 35, True),
+        (3, "Service", "Scheduled service", 18, 15, 16, 15.5, 90, 140, True),
+        (1, "Repair", "Clutch slipping under load", 12, 10, 11, 7, 180, 640, True),  # late: 4 days off the road
+        (0, "Inspection", "Pre-COF inspection", 6, 2, 3, 2.8, 35, 0, False),
+    ]
+    for k, kind, title, opened, due_ago, started, done, labour, parts, off in history:
+        wid = workshop.open_order(db, vids[k], kind, title, source="Office", priority="Normal", due_date=due(due_ago),
+                                  off_road=off, workshop="Main workshop", assigned_to="T. Chikwanha", when=at(opened))
+        workshop.set_status(db, wid, "In progress", when=at(started))
+        workshop.complete(db, wid, "Done as requested", None, labour, parts, when=at(done))
+    wid = workshop.open_order(db, vids[1], "Repair", "Brake pads and clutch", "Driver reported brake fade.",
+                              priority="High", off_road=True, workshop="Main workshop", assigned_to="T. Chikwanha",
+                              when=at(2))
+    workshop.set_status(db, wid, "Waiting parts", when=at(1.5))
+    workshop.open_order(db, vids[3], "Defect", "Defect: Wipers smear", "Found on the pre-dispatch checklist.",
+                        source="Checklist", priority="Low", when=at(1))
 
 
 def _receipt_pdf(f: dict) -> bytes:

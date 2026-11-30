@@ -31,6 +31,7 @@ from .responsive import SETTINGS, TEXT_SIZES, apply_text_size
 from .updates import UpdateService
 from .whatsnew import show_about, show_whats_new
 from .vehicles import VehiclesTab
+from .workshop import WorkshopTab
 
 def _scrollable(page: QWidget) -> QScrollArea:
     """Pages keep a usable minimum height and scroll on short screens instead of squashing their tables."""
@@ -102,6 +103,8 @@ class MainWindow(QMainWindow):
                                """SELECT d.id, d.name AS Name, d.licence_no AS "Licence no", d.licence_class AS Class,
                                   d.licence_expiry AS "Licence expiry", d.medical_expiry AS "Medical expiry",
                                   d.phone AS Phone, d.email AS "App email",
+                                  COALESCE((SELECT MIN(v.reg) FROM vehicles v WHERE v.assigned_driver_id=d.id), '')
+                                    AS "Regular truck",
                                   (SELECT COUNT(*) FROM documents x WHERE x.entity_type='driver' AND x.entity_id=d.id)
                                     AS Documents, d.status AS Status FROM drivers d ORDER BY d.name""",
                                cb, attach=("driver", "Driver licence", False))
@@ -128,6 +131,7 @@ class MainWindow(QMainWindow):
                                     (SELECT MAX(d.date) FROM dispatch_stops s JOIN dispatches d ON d.id=s.dispatch_id
                                       WHERE s.customer_id=c.id) AS "Last delivery", c.status AS Status
                                     FROM customers c ORDER BY c.name""", cb)
+        self.workshop = WorkshopTab(self.db, self.an, cb)
         self.gps = GpsTab(self.db, self.an, cb, self._sync_now)
         self.integrations = TrackingServicesTab(self.db, self.tracking, cb)
         self.trip_sheets = TripSheetTab(self.db, cb)
@@ -152,6 +156,7 @@ class MainWindow(QMainWindow):
                 ("Customers", "Customers and their delivery locations", self.customers)]),
             ("Fleet", [
                 ("Vehicles", "Every vehicle with its tracking, updates and settings", self.vehicles),
+                ("Workshop", "Work orders, maintenance targets and job cards", self.workshop),
                 ("Live tracking", "Latest positions and route playback", self.gps),
                 ("Service log", "Maintenance history and costs", self.service)]),
             ("Drivers", [

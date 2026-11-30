@@ -19,7 +19,9 @@ HEAD_FONT = Font(bold=True, color="1D3447")
 MUTED = Font(size=9, color="5B6B7B")
 THIN = Border(bottom=Side(style="thin", color="B8C4CF"))
 TONES = {"Good": "15803D", "Delivered": "15803D", "Watch": "B45309", "DUE SOON": "B45309", "Partial": "B45309",
-         "Poor": "B91C1C", "OVERDUE": "B91C1C", "Failed": "B91C1C", "CHECK": "B91C1C"}
+         "Poor": "B91C1C", "OVERDUE": "B91C1C", "Failed": "B91C1C", "CHECK": "B91C1C",
+         "Better": "15803D", "Met": "15803D", "Worse": "B91C1C", "Missed": "B91C1C", "SHORT": "B45309",
+         "OVER": "B45309"}
 MONEY_WORDS = ("revenue", "cost", "margin", "expenses", "maintenance", "tolls", "toll", "other", "fuel (est)",
                "maint", "price", "cost/km", "cost/tonne", "revenue/km")
 # short tab names for the long report titles (Excel allows 31 characters)
@@ -29,6 +31,8 @@ TAB_NAMES = {
     "Mileage reconciliation (odometer / dispatch / GPS)": "Mileage reconciliation",
     "Dispatch register (tonnage, costing, flags)": "Dispatch register",
     "Service & document reminders": "Reminders",
+    "Demand by requester (where loads come from)": "Demand by requester",
+    "KPI scorecard (my KPIs)": "My KPIs",
 }
 
 

@@ -148,20 +148,106 @@ def r_reminders(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
     return a.reminders()
 
 
+def r_planned_actual(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """Every load line of the period: planned against actually loaded (recorded at Start trip)."""
+    from .planning import variance
+    out = []
+    for r in a.db.q(
+            """SELECT d.date, d.ref, v.reg, dr.name AS driver, d.requested_by, d.order_ref, d.status, d.loaded_at,
+                      l.product, l.unit, l.quantity, l.weight_t, l.loaded_qty, l.loaded_weight_t
+               FROM dispatch_lines l JOIN dispatches d ON d.id=l.dispatch_id
+               JOIN vehicles v ON v.id=d.vehicle_id JOIN drivers dr ON dr.id=d.driver_id
+               WHERE d.date BETWEEN ? AND ? AND (? IS NULL OR d.vehicle_id=?) AND d.status <> 'Cancelled'
+               ORDER BY d.date, d.ref, l.line_no""", (s, e, vid, vid)):
+        recorded = r["loaded_at"] is not None
+        diff, pct, flag = variance(r["quantity"], r["loaded_qty"]) if recorded else (0.0, 0.0, "")
+        out.append({"Date": r["date"], "Ref": r["ref"], "Vehicle": r["reg"], "Driver": r["driver"],
+                    "Requested by": r["requested_by"] or "", "Order ref": r["order_ref"] or "",
+                    "Product": r["product"], "Unit": r["unit"], "Planned qty": r["quantity"] or 0.0,
+                    "Loaded qty": (r["loaded_qty"] if r["loaded_qty"] is not None else r["quantity"] or 0.0)
+                    if recorded else None,
+                    "Variance qty": diff if recorded else None, "Variance %": pct if recorded else None,
+                    "Planned t": r["weight_t"] or 0.0,
+                    "Loaded t": (r["loaded_weight_t"] if r["loaded_weight_t"] is not None else r["weight_t"] or 0.0)
+                    if recorded else None,
+                    "Flag": flag if recorded else ("NOT LOADED YET" if r["status"] == "Planned" else "NOT RECORDED")})
+    return out
+
+
+def r_demand(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """Where the demand comes from: dispatches, tonnes and delivery against the required date per requester."""
+    groups: dict[tuple[str, str], Row] = {}
+    for d in a.db.q(
+            """SELECT demand_type, requested_by, status, tonnage, loaded_t, required_date, completed_at
+               FROM dispatches WHERE date BETWEEN ? AND ? AND (? IS NULL OR vehicle_id=?) AND status <> 'Cancelled'""",
+            (s, e, vid, vid)):
+        key = (d["demand_type"] or "Not specified", d["requested_by"] or "Not specified")
+        g = groups.setdefault(key, {"Demand type": key[0], "Requested by": key[1], "Dispatches": 0, "Open": 0,
+                                    "Completed": 0, "Planned t": 0.0, "Loaded t": 0.0, "With required date": 0,
+                                    "On time": 0, "Late": 0})
+        g["Dispatches"] += 1
+        g["Open"] += d["status"] in ("Planned", "In transit")
+        g["Completed"] += d["status"] == "Completed"
+        g["Planned t"] += d["tonnage"] or 0.0
+        g["Loaded t"] += d["loaded_t"] if d["loaded_t"] is not None else 0.0
+        if d["required_date"] and d["status"] == "Completed" and d["completed_at"]:
+            g["With required date"] += 1
+            on_time = d["completed_at"][:10] <= d["required_date"]
+            g["On time"] += on_time
+            g["Late"] += not on_time
+    for g in groups.values():
+        g["On time %"] = div(g["On time"], g["With required date"]) * 100
+    return sorted(groups.values(), key=lambda g: (-g["Planned t"], g["Requested by"]))
+
+
+def r_work_orders(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """Work orders opened or closed in the period (and every job still open)."""
+    from .workshop import OPEN, orders
+    out = []
+    for w in orders(a.db, None, vid):
+        closed = (w["completed_at"] or "")[:10]
+        if not (s <= w["opened_at"][:10] <= e or (closed and s <= closed <= e) or w["status"] in OPEN):
+            continue
+        out.append({"Ref": w["ref"], "Vehicle": w["reg"], "Type": w["kind"], "Job": w["title"],
+                    "Priority": w["priority"], "Status": "OVERDUE" if w["overdue"] else w["status"],
+                    "Opened": w["opened_at"][:10], "Due": w["due_date"] or "", "Completed": closed,
+                    "Days open": w["days_open"], "On time": ("Yes" if closed <= (w["due_date"] or closed) else "No")
+                    if closed and w["status"] == "Done" else "", "Off road": "Yes" if w["off_road"] else "",
+                    "Workshop": w["workshop"] or "", "Labour": w["labour_cost"] or 0.0, "Parts": w["parts_cost"] or 0.0,
+                    "Total cost": w["cost"], "Source": w["source"]})
+    return out
+
+
+def r_my_kpis(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """The KPIs the signed-in user picked (Dashboard > Choose KPIs), against the previous period. Fleet-wide."""
+    from .kpis import scorecard
+    return scorecard(a.db, a, s, e)
+
+
+def r_workshop_targets(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    from .workshop import scorecard
+    return [{k: r[k] for k in ("Target", "Actual", "Target value", "Unit", "Status")} for r in scorecard(a.db, s, e)]
+
+
 from .analysis import ANALYSIS_REPORTS  # noqa: E402  (analysis needs nothing from this module)
 
 REPORTS: dict[str, ReportFn] = {
     **ANALYSIS_REPORTS,
+    "KPI scorecard (my KPIs)": r_my_kpis,
     "Vehicle KPI summary": r_kpi,
     "Vehicle KPI matrix (KPI x vehicle)": r_matrix,
     "Costing per vehicle": r_costing,
     "Fuel report": r_fuel,
     "Mileage reconciliation (odometer / dispatch / GPS)": r_mileage,
     "Dispatch register (tonnage, costing, flags)": r_dispatch,
+    "Planned vs actual loaded": r_planned_actual,
+    "Demand by requester (where loads come from)": r_demand,
     "Pre-dispatch checklist results": r_pre_dispatch,
     "Product line performance": r_product,
     "Driver performance": r_driver,
     "Compliance exceptions": r_compliance,
     "Service history": r_service,
+    "Workshop work orders": r_work_orders,
+    "Workshop targets scorecard": r_workshop_targets,
     "Service & document reminders": r_reminders,
 }

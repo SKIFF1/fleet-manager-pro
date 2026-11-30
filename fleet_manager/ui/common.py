@@ -170,6 +170,7 @@ class Fld:
     default: Any = None  # value, or a zero-arg callable evaluated when the form opens
     required: bool = False
     editable: bool = False
+    blank: str = ""  # fk only: a first choice meaning "none" (stored as NULL), e.g. "No regular driver"
 
     def initial(self) -> Any:
         return self.default() if callable(self.default) else self.default
@@ -241,6 +242,8 @@ class RecordDialog(QDialog):
             return le
         if f.kind == "fk":
             cb = QComboBox()
+            if f.blank:
+                cb.addItem(f.blank, None)
             for r in db.q(f.fk):
                 cb.addItem(str(r["label"]), r["id"])
             return cb
@@ -278,13 +281,19 @@ class RecordDialog(QDialog):
             return d if d is not None else w.currentText()
         return None
 
+    def _value(self, f: Fld) -> Any:
+        w = self.widgets[f.name]
+        if f.kind == "fk" and f.blank and isinstance(w, QComboBox) and w.currentIndex() == 0:
+            return None
+        return self._get(w)
+
     def values(self) -> Row:
-        return {f.name: self._get(self.widgets[f.name]) for f in self.fields}
+        return {f.name: self._value(f) for f in self.fields}
 
     def _ok(self) -> None:
         for f in self.fields:
-            v = self._get(self.widgets[f.name])
-            if (f.required and v in ("", None)) or (f.kind == "fk" and not isinstance(v, int)):
+            v = self._value(f)
+            if (f.required and v in ("", None)) or (f.kind == "fk" and not f.blank and not isinstance(v, int)):
                 QMessageBox.warning(self, "Missing value", f"Please complete: {f.label}")
                 return
         self.accept()

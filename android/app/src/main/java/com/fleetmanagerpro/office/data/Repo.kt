@@ -22,6 +22,7 @@ fun today(): String = now().take(10)
 private fun JSONObject.str(k: String) = if (isNull(k)) "" else optString(k)
 private fun JSONObject.num(k: String) = if (isNull(k)) 0.0 else optDouble(k, 0.0)
 private fun JSONObject.int(k: String) = if (isNull(k)) 0 else optInt(k, 0)
+private fun JSONObject.numOrNull(k: String): Double? = if (!has(k) || isNull(k)) null else optDouble(k)
 private inline fun <T> JSONArray.map(f: (JSONObject) -> T): List<T> = (0 until length()).map { f(getJSONObject(it)) }
 
 data class Dashboard(
@@ -35,6 +36,11 @@ data class Dispatch(
     val tonnage: Double, val distanceKm: Double, val revenue: Double, val driverCost: Double, val tollCost: Double,
     val otherCost: Double, val status: String, val notes: String, val capacity: Double, val lineCount: Int,
     val docCount: Int, val checksDone: Int, val checkFails: Int, val completedBy: String, val completedAt: String,
+    // demand: who asked for this load
+    val demandType: String = "", val requestedBy: String = "", val requesterContact: String = "",
+    val orderRef: String = "", val requiredDate: String = "",
+    /** Tonnes actually loaded at Start trip; null until recorded. */
+    val loadedT: Double? = null,
 ) {
     companion object {
         fun from(o: JSONObject) = Dispatch(
@@ -43,6 +49,8 @@ data class Dispatch(
             o.num("tonnage"), o.num("distance_km"), o.num("revenue"), o.num("driver_cost"), o.num("toll_cost"),
             o.num("other_cost"), o.str("status"), o.str("notes"), o.num("capacity_t"), o.int("line_count"),
             o.int("doc_count"), o.int("checks_done"), o.int("check_fails"), o.str("completed_by"), o.str("completed_at"),
+            o.str("demand_type"), o.str("requested_by"), o.str("requester_contact"), o.str("order_ref"),
+            o.str("required_date"), if (!o.has("loaded_t") || o.isNull("loaded_t")) null else o.optDouble("loaded_t"),
         )
     }
 }
@@ -50,7 +58,16 @@ data class Dispatch(
 data class Line(
     val product: String = PRODUCTS.first(), val description: String = "", val unit: String = "t",
     val quantity: Double = 0.0, val weightT: Double = 0.0, val notes: String = "",
+    /** Line number on the server (0 for a new line); actual loaded quantity and tonnes, null until recorded. */
+    val lineNo: Int = 0, val loadedQty: Double? = null, val loadedWeightT: Double? = null,
 ) {
+    /** Tonnes for a loaded quantity: follows the quantity for mass units, else the given weight. */
+    fun loadedWeightFor(qty: Double, weight: Double): Double = when (unit) {
+        "t" -> qty
+        "kg" -> qty / 1000.0
+        else -> weight
+    }
+
     /** Tonnes follow the quantity for mass units; other units carry an entered weight. */
     fun normalized(): Line = when (unit) {
         "t" -> copy(weightT = quantity)
@@ -66,7 +83,11 @@ data class Vehicle(
     val id: Int, val reg: String, val model: String, val type: String, val capacity: Double, val odometer: Double,
     val status: String, val depot: String, val lastFix: String, val lastSpeed: Double,
     val licenceExpiry: String, val insuranceExpiry: String, val cofExpiry: String,
+    /** The truck's regular driver (filled in on new dispatches), or null. */
+    val regularDriverId: Int? = null, val regularDriver: String = "",
 )
+
+val DEMAND_TYPES = listOf("Customer order", "Branch / depot transfer", "Stock replenishment", "Internal request", "Other")
 
 data class Driver(val id: Int, val name: String, val phone: String, val licenceNo: String, val licenceExpiry: String,
                   val status: String)
@@ -110,13 +131,33 @@ class Repo(val api: Supabase) {
     suspend fun lines(dispatchId: Int): List<Line> =
         api.select("dispatch_lines", "select=*&dispatch_id=eq.$dispatchId&order=line_no").map {
             Line(it.str("product"), it.str("description"), it.str("unit"), it.num("quantity"), it.num("weight_t"),
-                it.str("notes"))
+                it.str("notes"), it.int("line_no"), it.numOrNull("loaded_qty"), it.numOrNull("loaded_weight_t"))
         }
 
     suspend fun vehicles(): List<Vehicle> = api.select("v_vehicles", "select=*&order=reg").map {
         Vehicle(it.int("id"), it.str("reg"), it.str("model"), it.str("vehicle_type"), it.num("capacity_t"),
             it.num("odometer"), it.str("status"), it.str("home_depot"), it.str("last_fix"), it.num("last_speed"),
-            it.str("licence_expiry"), it.str("insurance_expiry"), it.str("cof_expiry"))
+            it.str("licence_expiry"), it.str("insurance_expiry"), it.str("cof_expiry"),
+            if (it.has("assigned_driver_id") && !it.isNull("assigned_driver_id")) it.optInt("assigned_driver_id") else null,
+            it.str("regular_driver"))
+    }
+
+    /** Requesters used before, for the "Requested by" suggestions. */
+    suspend fun requesters(): List<String> =
+        api.select("dispatches", "select=requested_by&requested_by=neq.&order=date.desc&limit=500")
+            .map { it.str("requested_by") }.filter { it.isNotBlank() }.distinct()
+
+    /** Actual loaded per line [(line no, qty, tonnes)]; returns the loaded tonnes. */
+    suspend fun recordLoaded(dispatchId: Int, loaded: List<Triple<Int, Double, Double>>) {
+        val lines = JSONArray(loaded.map { (no, qty, t) ->
+            JSONObject().put("line_no", no).put("loaded_qty", qty).put("loaded_weight_t", t)
+        })
+        api.rpc("record_loaded", JSONObject().put("p_id", dispatchId).put("p_lines", lines).put("p_at", now()))
+    }
+
+    suspend fun setRegularDriver(vehicleId: Int, driverId: Int?) {
+        api.rpc("set_regular_driver", JSONObject().put("p_vehicle", vehicleId)
+            .put("p_driver", driverId ?: JSONObject.NULL))
     }
 
     suspend fun drivers(): List<Driver> = api.select("drivers", "select=*&order=name").map {
