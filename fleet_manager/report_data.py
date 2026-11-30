@@ -218,6 +218,12 @@ def r_work_orders(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
     return out
 
 
+def r_my_kpis(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """The KPIs the signed-in user picked (Dashboard > Choose KPIs), against the previous period. Fleet-wide."""
+    from .kpis import scorecard
+    return scorecard(a.db, a, s, e)
+
+
 def r_workshop_targets(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
     from .workshop import scorecard
     return [{k: r[k] for k in ("Target", "Actual", "Target value", "Unit", "Status")} for r in scorecard(a.db, s, e)]
@@ -227,6 +233,7 @@ from .analysis import ANALYSIS_REPORTS  # noqa: E402  (analysis needs nothing fr
 
 REPORTS: dict[str, ReportFn] = {
     **ANALYSIS_REPORTS,
+    "KPI scorecard (my KPIs)": r_my_kpis,
     "Vehicle KPI summary": r_kpi,
     "Vehicle KPI matrix (KPI x vehicle)": r_matrix,
     "Costing per vehicle": r_costing,
