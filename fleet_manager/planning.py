@@ -64,6 +64,16 @@ def requester_contact(db: Database, name: str) -> str:
     return " ".join(x for x in (c["contact"], c["phone"]) if x) if c else ""
 
 
+def save_customer(db: Database, name: str, address: str = "", contact: str = "") -> int | None:
+    """The id of the customer with this name, created on first use so the customer list grows by itself."""
+    if not name:
+        return None
+    row = db.one("SELECT id FROM customers WHERE LOWER(name)=LOWER(?)", (name,))
+    if row:
+        return row["id"]
+    return db.x("INSERT INTO customers (name, address, contact) VALUES (?,?,?)", (name, address, contact))
+
+
 def weight_for(unit: str, qty: float, fallback: float = 0.0) -> float:
     """Tonnes for a quantity in mass units; other units keep the weight given."""
     return qty if unit == "t" else qty / 1000 if unit == "kg" else fallback

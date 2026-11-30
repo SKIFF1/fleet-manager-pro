@@ -29,6 +29,7 @@ TAB_NAMES = {
     "Mileage reconciliation (odometer / dispatch / GPS)": "Mileage reconciliation",
     "Dispatch register (tonnage, costing, flags)": "Dispatch register",
     "Service & document reminders": "Reminders",
+    "Demand by requester (where loads come from)": "Demand by requester",
 }
 
 

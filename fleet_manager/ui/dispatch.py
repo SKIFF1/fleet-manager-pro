@@ -469,14 +469,7 @@ class DispatchDialog(QDialog):
         self.accept()
 
 
-def save_customer(db: Database, name: str, address: str = "", contact: str = "") -> int | None:
-    """The id of the customer with this name, created on first use so the customer list grows by itself."""
-    if not name:
-        return None
-    row = db.one("SELECT id FROM customers WHERE LOWER(name)=LOWER(?)", (name,))
-    if row:
-        return row["id"]
-    return db.x("INSERT INTO customers (name, address, contact) VALUES (?,?,?)", (name, address, contact))
+save_customer = planning.save_customer  # kept here for older imports
 
 
 class CompleteTripDialog(QDialog):
@@ -761,6 +754,45 @@ def dispatch_note(db: Database, did: int) -> Any:
     return build_document(db, "Dispatch note", body, f"{d['ref']} · {d['date']}")
 
 
+class PlanPreviewDialog(QDialog):
+    """What an Excel plan would create, and every problem by row. Import only when there are no problems."""
+
+    def __init__(self, plan: list[Any], problems: list[tuple[int, str]], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Import plan")
+        fit_to_screen(self, 1100, 640)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 16, 20, 14)
+        tonnes = sum(d.tonnes for d in plan)
+        lay.addWidget(label(f"{len(plan)} dispatch(es) · {sum(len(d.lines) for d in plan)} load line(s) · "
+                            f"{tonnes:,.1f} t", "sectionTitle"))
+        if problems:
+            head = label(f"{len(problems)} problem(s) to fix in the file first. Nothing has been saved.", "loginError")
+            lay.addWidget(head)
+            errs = make_table()
+            fill_table(errs, ["Row", "Problem"], [[n, msg] for n, msg in problems])
+            errs.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+            errs.setMaximumHeight(220)
+            lay.addWidget(errs)
+        table = make_table()
+        fill_table(table, ["Ref", "Date", "Truck", "Driver", "Requested by", "Order ref", "Required by", "Stops",
+                           "Lines", "Tonnes", "Rows", "Check"],
+                   [[d.ref, d.date, d.reg, d.driver, d.header["requested_by"], d.header["order_ref"],
+                     d.header["required_date"] or "", len(d.stops), len(d.lines), d.tonnes,
+                     ", ".join(map(str, d.rows)), "; ".join(d.warnings) or "OK"] for d in plan])
+        lay.addWidget(table, 1)
+        box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        ok = box.button(QDialogButtonBox.StandardButton.Ok)
+        ok.setText(f"Import {len(plan)} dispatch(es)")
+        ok.setProperty("variant", "primary")
+        ok.setVisible(bool(plan) and not problems)  # hidden, not just disabled: nothing to import until fixed
+        if problems:
+            box.button(QDialogButtonBox.StandardButton.Cancel).setText("Close")
+        box.accepted.connect(self.accept)
+        box.rejected.connect(self.reject)
+        lay.addWidget(box)
+
+
 class DispatchesTab(QWidget):
     def __init__(self, db: Database, validate: Callable[[Row], bool], on_change: Callable[[], None],
                  open_checklist: Callable[[int], None]) -> None:
@@ -793,6 +825,8 @@ class DispatchesTab(QWidget):
         bar.addWidget(more_button([
             ("Open dispatch form", self.edit), ("Pre-dispatch checklist", self._checklist),
             ("Print dispatch note", self.print_note), None,
+            ("Download plan template (Excel)...", self.plan_template),
+            ("Import plan from Excel...", self.import_plan), None,
             ("Export CSV", lambda: export_table_csv(self, self.table, "dispatches")), ("Delete dispatch", self.delete)]))
         bar.addWidget(button("+  New dispatch", self.add, "primary"))
         self.table = make_table()
@@ -863,6 +897,41 @@ class DispatchesTab(QWidget):
         for b, on in ((self.start_btn, st == "Planned"), (self.complete_btn, st == "In transit")):
             b.setEnabled(on)
             b.setVisible(on)
+
+    def plan_template(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+        from .. import plan_import
+        path, _ = QFileDialog.getSaveFileName(self, "Save plan template", "dispatch-plan.xlsx", "Excel (*.xlsx)")
+        if not path:
+            return
+        try:
+            plan_import.write_template(self.db, path)
+        except OSError as exc:
+            QMessageBox.warning(self, "Plan template", f"Could not save the template:\n{exc}")
+            return
+        QMessageBox.information(self, "Plan template", "Saved. Fill in one row per load line (the How to tab "
+                                "explains each column), then use More > Import plan from Excel.")
+
+    def import_plan(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+        from .. import plan_import
+        path, _ = QFileDialog.getOpenFileName(self, "Import dispatch plan", "", "Excel (*.xlsx)")
+        if not path:
+            return
+        try:
+            plan, problems = plan_import.read_plan(self.db, path)
+        except Exception as exc:  # unreadable or not an Excel file
+            QMessageBox.warning(self, "Import plan", f"Could not read the file:\n{exc}")
+            return
+        if PlanPreviewDialog(plan, problems, self).exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            ids = plan_import.import_plan(self.db, plan)
+        except IntegrityError as exc:
+            QMessageBox.warning(self, "Import plan", f"Nothing was imported:\n{exc}")
+            return
+        self.on_change()
+        QMessageBox.information(self, "Import plan", f"{len(ids)} dispatch(es) imported as Planned.")
 
     def trip_documents(self) -> None:
         did = self.selected_id()
