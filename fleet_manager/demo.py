@@ -116,6 +116,7 @@ def _seed(db: Database) -> None:
     db.many("UPDATE dispatches SET customer=? WHERE id=?", [(", ".join(v), k) for k, v in names.items()])
     _trip_history(db, rnd, dids)
     _planning(db, rnd, vids, dids, customers)
+    _workshop(db, vids)
     for i, n in enumerate(["tendai", "farai", "blessing", "tatenda"]):
         db.x("UPDATE drivers SET email=? WHERE id=?", (f"{n}@drivers.example.com", dids[i]))
     fills = db.q("SELECT f.id, f.date, f.litres, f.cost, f.station, v.reg FROM fuel_logs f "
@@ -154,6 +155,37 @@ def _planning(db: Database, rnd: random.Random, vids: list[int], dids: list[int]
             db.x("""UPDATE dispatches SET loaded_at=date || ' 07:30:00', loaded_by='Fleet controller',
                     loaded_t=(SELECT SUM(loaded_weight_t) FROM dispatch_lines WHERE dispatch_id=dispatches.id)
                     WHERE id=?""", (d["id"],))
+
+
+def _workshop(db: Database, vids: list[int]) -> None:
+    """A month of workshop jobs: some on time, one late, one in progress (the truck already in the workshop)."""
+    from . import workshop
+    now = datetime.now()
+
+    def at(days: float) -> str:
+        return (now - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+
+    def due(days: float) -> str:
+        return (now - timedelta(days=days)).date().isoformat()
+
+    history = [  # (truck, kind, job, opened days ago, due days ago, started, done, labour, parts, off road)
+        (0, "Tyres", "Replace two rear tyres", 28, 26, 27, 26.5, 40, 520, True),
+        (2, "Repair", "Air leak on trailer brake line", 21, 19, 20.5, 20, 60, 35, True),
+        (3, "Service", "Scheduled service", 18, 15, 16, 15.5, 90, 140, True),
+        (1, "Repair", "Clutch slipping under load", 12, 10, 11, 7, 180, 640, True),  # late: 4 days off the road
+        (0, "Inspection", "Pre-COF inspection", 6, 2, 3, 2.8, 35, 0, False),
+    ]
+    for k, kind, title, opened, due_ago, started, done, labour, parts, off in history:
+        wid = workshop.open_order(db, vids[k], kind, title, source="Office", priority="Normal", due_date=due(due_ago),
+                                  off_road=off, workshop="Main workshop", assigned_to="T. Chikwanha", when=at(opened))
+        workshop.set_status(db, wid, "In progress", when=at(started))
+        workshop.complete(db, wid, "Done as requested", None, labour, parts, when=at(done))
+    wid = workshop.open_order(db, vids[1], "Repair", "Brake pads and clutch", "Driver reported brake fade.",
+                              priority="High", off_road=True, workshop="Main workshop", assigned_to="T. Chikwanha",
+                              when=at(2))
+    workshop.set_status(db, wid, "Waiting parts", when=at(1.5))
+    workshop.open_order(db, vids[3], "Defect", "Defect: Wipers smear", "Found on the pre-dispatch checklist.",
+                        source="Checklist", priority="Low", when=at(1))
 
 
 def _receipt_pdf(f: dict) -> bytes:

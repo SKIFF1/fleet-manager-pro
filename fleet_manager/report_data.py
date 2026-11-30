@@ -200,6 +200,29 @@ def r_demand(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
     return sorted(groups.values(), key=lambda g: (-g["Planned t"], g["Requested by"]))
 
 
+def r_work_orders(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """Work orders opened or closed in the period (and every job still open)."""
+    from .workshop import OPEN, orders
+    out = []
+    for w in orders(a.db, None, vid):
+        closed = (w["completed_at"] or "")[:10]
+        if not (s <= w["opened_at"][:10] <= e or (closed and s <= closed <= e) or w["status"] in OPEN):
+            continue
+        out.append({"Ref": w["ref"], "Vehicle": w["reg"], "Type": w["kind"], "Job": w["title"],
+                    "Priority": w["priority"], "Status": "OVERDUE" if w["overdue"] else w["status"],
+                    "Opened": w["opened_at"][:10], "Due": w["due_date"] or "", "Completed": closed,
+                    "Days open": w["days_open"], "On time": ("Yes" if closed <= (w["due_date"] or closed) else "No")
+                    if closed and w["status"] == "Done" else "", "Off road": "Yes" if w["off_road"] else "",
+                    "Workshop": w["workshop"] or "", "Labour": w["labour_cost"] or 0.0, "Parts": w["parts_cost"] or 0.0,
+                    "Total cost": w["cost"], "Source": w["source"]})
+    return out
+
+
+def r_workshop_targets(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    from .workshop import scorecard
+    return [{k: r[k] for k in ("Target", "Actual", "Target value", "Unit", "Status")} for r in scorecard(a.db, s, e)]
+
+
 from .analysis import ANALYSIS_REPORTS  # noqa: E402  (analysis needs nothing from this module)
 
 REPORTS: dict[str, ReportFn] = {
@@ -217,5 +240,7 @@ REPORTS: dict[str, ReportFn] = {
     "Driver performance": r_driver,
     "Compliance exceptions": r_compliance,
     "Service history": r_service,
+    "Workshop work orders": r_work_orders,
+    "Workshop targets scorecard": r_workshop_targets,
     "Service & document reminders": r_reminders,
 }

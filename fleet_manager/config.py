@@ -18,6 +18,16 @@ MIN_LOAD_FACTOR_PCT = 50.0    # under-loaded trip warning
 FUEL_DEVIATION_PCT = 20.0     # vehicle km/L worse than fleet average by this much
 MILEAGE_VARIANCE_PCT = 15.0   # dispatch km vs GPS km
 LOAD_VARIANCE_PCT = 2.0       # actual loaded vs planned: flagged beyond this
+WO_KINDS = ("Service", "Defect", "Repair", "Tyres", "Inspection", "Other")
+WO_STATUSES = ("Open", "In progress", "Waiting parts", "Done", "Cancelled")
+WO_PRIORITIES = ("Low", "Normal", "High", "Urgent")
+WO_PRIORITY_DAYS = {"Low": 14, "Normal": 7, "High": 2, "Urgent": 0}  # default due date from the opening day
+# workshop targets (changeable in Fleet > Workshop > Targets; stored in app_settings)
+WO_TARGETS = {"wo_target_on_time_pct": ("Jobs done by their due date", 90.0, "%"),
+              "wo_target_service_on_time_pct": ("Services done before they are overdue", 95.0, "%"),
+              "wo_target_max_days": ("Most days a truck may be off the road per job", 3.0, "days"),
+              "wo_target_availability_pct": ("Fleet availability (trucks on the road)", 95.0, "%"),
+              "wo_target_cost_per_km": ("Maintenance cost per km", 0.15, "/km")}
 DEMAND_TYPES = ("Customer order", "Branch / depot transfer", "Stock replenishment", "Internal request", "Other")
 TRACK_ONLINE_MIN = 15         # last GPS fix within this many minutes = Online
 TRACK_IDLE_HOURS = 24         # last fix within this many hours = Idle, older = Offline
@@ -52,7 +62,8 @@ TONES = {
     "Active": "ok", "Online": "ok", "Pass": "ok", "Completed": "ok", "Current": "ok", "Closed": "ok",
     "Verified": "ok", "OK": "ok",
     "In workshop": "warn", "Idle": "warn", "DUE SOON": "warn", "Planned": "blue", "In transit": "blue",
-    "Open": "blue", "Due soon": "warn", "Not checked": "idle", "N/A": "idle",
+    "Open": "blue", "Due soon": "warn", "In progress": "blue", "Waiting parts": "warn", "Done": "ok",
+    "Met": "ok", "Missed": "bad", "Urgent": "bad", "High": "warn", "Not checked": "idle", "N/A": "idle",
     "Retired": "idle", "Offline": "bad", "Disabled": "idle", "No data": "idle",
     "OVERDUE": "bad", "Fail": "bad", "Cancelled": "idle", "Suspended": "bad", "Left": "idle",
     "Expired": "bad", "CHECK": "bad", "Good": "ok", "Watch": "warn", "Poor": "bad", "Delivered": "ok",
@@ -300,6 +311,13 @@ CREATE TABLE IF NOT EXISTS driver_assignments (
   id INTEGER PRIMARY KEY, vehicle_id INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
   driver_id INTEGER NOT NULL REFERENCES drivers(id) ON DELETE CASCADE, from_date TEXT NOT NULL, to_date TEXT,
   assigned_by TEXT DEFAULT '', notes TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS work_orders (
+  id INTEGER PRIMARY KEY, ref TEXT UNIQUE NOT NULL, vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
+  kind TEXT DEFAULT 'Repair', title TEXT NOT NULL, description TEXT DEFAULT '', source TEXT DEFAULT 'Office',
+  source_ref TEXT DEFAULT '', priority TEXT DEFAULT 'Normal', status TEXT DEFAULT 'Open',
+  opened_at TEXT NOT NULL, due_date TEXT, due_km REAL, off_road INTEGER DEFAULT 0, workshop TEXT DEFAULT '',
+  assigned_to TEXT DEFAULT '', started_at TEXT, completed_at TEXT, odometer REAL, labour_cost REAL DEFAULT 0,
+  parts_cost REAL DEFAULT 0, work_done TEXT DEFAULT '', opened_by TEXT DEFAULT '', closed_by TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS mobile_imports (
   external_id TEXT PRIMARY KEY, kind TEXT, vehicle_reg TEXT DEFAULT '', driver TEXT DEFAULT '',
   received_at TEXT, imported_at TEXT, status TEXT DEFAULT '', message TEXT DEFAULT '');

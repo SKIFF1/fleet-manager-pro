@@ -287,7 +287,7 @@ COPY_ORDER = ("app_settings", "users", "tracking_providers", "drivers", "vehicle
               "dispatch_lines", "dispatch_stops",
               "fuel_logs", "service_logs", "gps_points", "tracking_devices", "vehicle_updates", "trip_sheets",
               "trip_activities", "driver_training", "dispatch_checks", "dispatch_handover", "documents",
-              "mobile_imports", "driver_assignments")
+              "mobile_imports", "driver_assignments", "work_orders")
 
 
 def copy_database(src: Database, dst: Database, progress: Any = None) -> dict[str, int]:

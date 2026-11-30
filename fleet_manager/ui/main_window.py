@@ -31,6 +31,7 @@ from .responsive import SETTINGS, TEXT_SIZES, apply_text_size
 from .updates import UpdateService
 from .whatsnew import show_about, show_whats_new
 from .vehicles import VehiclesTab
+from .workshop import WorkshopTab
 
 def _scrollable(page: QWidget) -> QScrollArea:
     """Pages keep a usable minimum height and scroll on short screens instead of squashing their tables."""
@@ -130,6 +131,7 @@ class MainWindow(QMainWindow):
                                     (SELECT MAX(d.date) FROM dispatch_stops s JOIN dispatches d ON d.id=s.dispatch_id
                                       WHERE s.customer_id=c.id) AS "Last delivery", c.status AS Status
                                     FROM customers c ORDER BY c.name""", cb)
+        self.workshop = WorkshopTab(self.db, self.an, cb)
         self.gps = GpsTab(self.db, self.an, cb, self._sync_now)
         self.integrations = TrackingServicesTab(self.db, self.tracking, cb)
         self.trip_sheets = TripSheetTab(self.db, cb)
@@ -154,6 +156,7 @@ class MainWindow(QMainWindow):
                 ("Customers", "Customers and their delivery locations", self.customers)]),
             ("Fleet", [
                 ("Vehicles", "Every vehicle with its tracking, updates and settings", self.vehicles),
+                ("Workshop", "Work orders, maintenance targets and job cards", self.workshop),
                 ("Live tracking", "Latest positions and route playback", self.gps),
                 ("Service log", "Maintenance history and costs", self.service)]),
             ("Drivers", [

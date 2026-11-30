@@ -265,6 +265,9 @@ class PreDispatchTab(QWidget):
         self.db.x("UPDATE dispatch_checks SET status=?, notes=?, checked_by=?, checked_at=? WHERE dispatch_id=? AND item=?",
                   (status, note, self.db.actor() if checked else "",
                    datetime.now().strftime("%Y-%m-%d %H:%M:%S") if checked else None, dispatch_id, item))
+        if status == "Fail" and note:  # the workshop gets a job for every described defect
+            from ..workshop import defect_from_check
+            defect_from_check(self.db, dispatch_id, item, note)
         rows = self._checks(dispatch_id)
         row = next(r for r in rows if r["item"] == item)
         _stamp(self.rows[item].who, row["checked_by"] if checked else "", row["checked_at"])
