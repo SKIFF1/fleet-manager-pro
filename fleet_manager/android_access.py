@@ -42,7 +42,8 @@ MGMT_SQL_FILE = Path(__file__).resolve().parent / "android_mgmt.sql"  # reports,
 DRIVER_SQL_FILE = Path(__file__).resolve().parent.parent / "supabase" / "mobile_schema.sql"
 # functions added in later versions: if one is missing, "Enable Android access" must be pressed again
 LATEST = ("fleet.countersign(integer,boolean,text)", "fleet.report(text,text,text,integer)", "fleet.dispatch_gate()",
-          "fleet.record_loaded(integer,jsonb,text)", "fleet.set_regular_driver(integer,integer)")
+          "fleet.record_loaded(integer,jsonb,text)", "fleet.set_regular_driver(integer,integer)",
+          "fleet.next_asset_code(text)", "fleet.hold_reason(integer,integer,integer,integer)")
 ROLES = ("office", "admin")
 
 

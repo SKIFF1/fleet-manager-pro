@@ -8,6 +8,7 @@ from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
                                QScrollArea, QStackedWidget, QTabBar, QToolButton, QVBoxLayout, QWidget)
 
+from .. import vault
 from ..analytics import Analytics
 from ..config import APP_NAME, APP_VERSION
 from ..auth import authenticate, password_problem, set_password
@@ -31,6 +32,8 @@ from .responsive import SETTINGS, TEXT_SIZES, apply_text_size
 from .updates import UpdateService
 from .whatsnew import show_about, show_whats_new
 from .vehicles import VehiclesTab
+from .trailers import TrailersTab
+from .vault import VaultTab
 from .workshop import WorkshopTab
 
 def _scrollable(page: QWidget) -> QScrollArea:
@@ -106,7 +109,11 @@ class MainWindow(QMainWindow):
                                   COALESCE((SELECT MIN(v.reg) FROM vehicles v WHERE v.assigned_driver_id=d.id), '')
                                     AS "Regular truck",
                                   (SELECT COUNT(*) FROM documents x WHERE x.entity_type='driver' AND x.entity_id=d.id)
-                                    AS Documents, d.status AS Status FROM drivers d ORDER BY d.name""",
+                                    AS Files, d.status AS Status,
+                                  CASE WHEN COALESCE(d.doc_hold, '') = '' THEN 'OK'
+                                       WHEN d.doc_hold LIKE 'EVALUATION_OVERDUE%' THEN 'EVAL OVERDUE'
+                                       ELSE 'ON HOLD' END AS "Documents"
+                                  FROM drivers d ORDER BY d.name""",
                                cb, attach=("driver", "Driver licence", False))
         self.dispatches = DispatchesTab(self.db, self.validate_dispatch, cb, self._open_checklist)
         self.fuel = CrudTab(self.db, "fuel_logs", "Fuel fill", FUEL_FIELDS,
@@ -132,6 +139,8 @@ class MainWindow(QMainWindow):
                                       WHERE s.customer_id=c.id) AS "Last delivery", c.status AS Status
                                     FROM customers c ORDER BY c.name""", cb)
         self.workshop = WorkshopTab(self.db, self.an, cb)
+        self.trailers = TrailersTab(self.db, cb)
+        self.vault = VaultTab(self.db, cb)
         self.gps = GpsTab(self.db, self.an, cb, self._sync_now)
         self.integrations = TrackingServicesTab(self.db, self.tracking, cb)
         self.trip_sheets = TripSheetTab(self.db, cb)
@@ -156,6 +165,7 @@ class MainWindow(QMainWindow):
                 ("Customers", "Customers and their delivery locations", self.customers)]),
             ("Fleet", [
                 ("Vehicles", "Every vehicle with its tracking, updates and settings", self.vehicles),
+                ("Trailers", "Trailer register, coupling to horses and swap history", self.trailers),
                 ("Workshop", "Work orders, maintenance targets and job cards", self.workshop),
                 ("Live tracking", "Latest positions and route playback", self.gps),
                 ("Service log", "Maintenance history and costs", self.service)]),
@@ -165,7 +175,10 @@ class MainWindow(QMainWindow):
             ("Fuel", [
                 ("Fuel log", "Fills with receipts, cost and odometer", self.fuel),
                 ("Fuel calculator", "Estimate trip fuel and cost", self.fuel_calc)]),
-            ("Documents", [("Documents", "Licences, vehicle papers, receipts and dispatch paperwork", self.documents)]),
+            ("Documents", [
+                ("Compliance vault", "DRC documents per horse, trailer and driver: versions, expiry, holds",
+                 self.vault),
+                ("Documents", "Licences, vehicle papers, receipts and dispatch paperwork", self.documents)]),
             ("Reports", [("Reports", "KPI, costing and compliance reports to print or export", self.reports)]),
             ("Settings", [
                 ("Company", "Name, address and logo for reports and forms", self.company),
@@ -217,6 +230,11 @@ class MainWindow(QMainWindow):
         if self.tracking.auto:
             QTimer.singleShot(1500, self.tracking.sync_all)  # first live pull shortly after start-up
         QTimer.singleShot(3000, self.mobile.import_now)  # then anything drivers sent while the app was closed
+        # compliance vault: expiry check (holds) on start-up and every 6 hours
+        self.vault_timer = QTimer(self)
+        self.vault_timer.timeout.connect(self._vault_check)
+        self.vault_timer.start(vault.CHECK_EVERY_HOURS * 3600 * 1000)
+        QTimer.singleShot(2000, self._vault_check)
 
     # ───────────── shell ─────────────
     def _build_shell(self) -> QWidget:
@@ -513,6 +531,19 @@ class MainWindow(QMainWindow):
         if self.mirror.active():
             parts.append(self.mirror.status)
         return "   ·   ".join(t for t in parts if t)
+
+    def _vault_check(self) -> None:
+        if self.db.readonly:
+            return
+        try:
+            counts = vault.check_expiries(self.db)
+        except Exception as exc:  # never let a background check take the app down
+            self.statusBar().showMessage(f"Document expiry check failed: {exc}", 10000)
+            return
+        if counts["held"] or counts["expired"]:
+            self.statusBar().showMessage(f"Documents: {counts['held']} owner(s) on hold, {counts['expired']} "
+                                         f"expired, {counts['expiring']} expiring within 30 days", 15000)
+        self.refresh_all()
 
     def _sync_now(self) -> None:
         if not self.tracking.providers():

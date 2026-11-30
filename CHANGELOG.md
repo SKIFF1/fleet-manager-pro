@@ -3,6 +3,46 @@
 Fleet Manager Pro, developed by Regards Pvt Ltd (developer: Stanley Mutocho).
 Newest version first. Both apps, Windows and Android, share one version number.
 
+## 2.8.0 (2026-12-01)
+
+Plan vs actual dispatch with a gate recheck, horses and trailers, the compliance document vault, a workshop,
+your own KPIs, and simple usernames on the phone.
+
+- **Release at the gate** (Dispatches › Release (gate), replaces Start trip): choose what actually leaves (a
+  different horse, trailer or driver needs a **substitution reason code**), read the numbers off the physical
+  documents and the trailer pouch, and run the **6 checks**: documents valid until the trip is back, serial
+  numbers match the vault, trailer and pouch match, original pouch in the safe, licence class fits (C / CE), trip
+  attachments present with a valid SHA-256. Every run is recorded; any FAIL blocks the release. Then the
+  checklist, **actual loaded**, and a printable **Off-site gate pass** (GP-yymmdd-nn).
+- **Plan on every dispatch:** route, planned departure and arrival, turnaround, planned fuel; who asked for the
+  load (**demand type, requested by, order / PO, required by**); and the planned horse, trailer and drivers.
+- **Horses and trailers:** asset codes next to plates (HRS-001 · ABC 1234, TRL-001 · TR 7781) everywhere; a
+  **Trailers** register with couple / uncouple and swap history; **trailer and co-driver** on dispatches.
+- **Compliance vault** (Documents › Compliance vault): DRC documents for trucks, trailers and drivers (SONAS,
+  contrôle technique, vignette, carte rose, permits, licence, GoCongo permit, 6-month re-evaluation, medical...).
+  Renewing archives the old version with its scan. Expired documents put the owner on **DOCUMENT_HOLD** (or
+  EVALUATION_OVERDUE) and block dispatch; the check runs on start-up and every 6 hours.
+- **Workshop** (Fleet › Workshop): work orders, checklist defects open jobs by themselves, service jobs for trucks
+  due, In workshop while off the road, job cards and targets with a scorecard.
+- **Choose your KPIs** (Dashboard › Choose KPIs...): 34 KPIs, compared with the previous period; same set in the
+  KPI scorecard report.
+- **Excel plan import** (Dispatches › More): download a template, fill in the day's plan, import with a preview
+  of every problem.
+- **Regular driver per truck**, filled in on new dispatches.
+- **Android:** sign in with a **username** (accounts are created by an administrator in Windows); demand,
+  trailer, co-driver and actual loaded on the phone.
+- **Rules enforced by the database** on Supabase: no trip starts without the checklist, the countersign and
+  documents in order, from any device.
+- New reports: planned vs actual loaded, demand by requester, substitutions, gate rechecks, trailer couplings,
+  vault documents, holds, the expired archive, work orders, workshop targets.
+- Fix: number boxes could show blank on newer Qt versions.
+- **After updating:** press **Settings › Mobile app › Enable Android access** once (it reports "out of date"
+  until you do). Enter the service role key there to add phone accounts.
+- **Android, one time only:** this version is signed with a new key, so the phone cannot update over 2.7.0.
+  Uninstall Fleet Manager, then install FleetManagerOffice-2.8.0.apk from the Releases page and sign in with
+  the username your administrator created. Nothing is lost: everything is on the server. Later updates install
+  automatically again.
+
 ## 2.7.0 (2026-11-12)
 
 Faster on the cloud database, trip documents in one place, cost per kg.

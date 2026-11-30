@@ -23,6 +23,7 @@ private fun JSONObject.str(k: String) = if (isNull(k)) "" else optString(k)
 private fun JSONObject.num(k: String) = if (isNull(k)) 0.0 else optDouble(k, 0.0)
 private fun JSONObject.int(k: String) = if (isNull(k)) 0 else optInt(k, 0)
 private fun JSONObject.numOrNull(k: String): Double? = if (!has(k) || isNull(k)) null else optDouble(k)
+private fun JSONObject.intOrNull(k: String): Int? = if (!has(k) || isNull(k)) null else optInt(k)
 private inline fun <T> JSONArray.map(f: (JSONObject) -> T): List<T> = (0 until length()).map { f(getJSONObject(it)) }
 
 data class Dashboard(
@@ -41,7 +42,14 @@ data class Dispatch(
     val orderRef: String = "", val requiredDate: String = "",
     /** Tonnes actually loaded at Start trip; null until recorded. */
     val loadedT: Double? = null,
+    // horse / trailer asset codes and the optional co-driver
+    val assetCode: String = "", val trailerId: Int? = null, val trailerCode: String = "", val trailerPlate: String = "",
+    val coDriverId: Int? = null, val coDriver: String = "",
 ) {
+    /** "HRS-001 · ABC 1234" */
+    val unit get() = unitLabel(assetCode, reg)
+    val trailer get() = unitLabel(trailerCode, trailerPlate)
+
     companion object {
         fun from(o: JSONObject) = Dispatch(
             o.int("id"), o.str("ref"), o.str("date"), o.int("vehicle_id"), o.int("driver_id"), o.str("reg"),
@@ -51,6 +59,8 @@ data class Dispatch(
             o.int("doc_count"), o.int("checks_done"), o.int("check_fails"), o.str("completed_by"), o.str("completed_at"),
             o.str("demand_type"), o.str("requested_by"), o.str("requester_contact"), o.str("order_ref"),
             o.str("required_date"), if (!o.has("loaded_t") || o.isNull("loaded_t")) null else o.optDouble("loaded_t"),
+            o.str("asset_code"), o.intOrNull("trailer_id"), o.str("trailer_code"), o.str("trailer_plate"),
+            o.intOrNull("co_driver_id"), o.str("co_driver"),
         )
     }
 }
@@ -85,7 +95,22 @@ data class Vehicle(
     val licenceExpiry: String, val insuranceExpiry: String, val cofExpiry: String,
     /** The truck's regular driver (filled in on new dispatches), or null. */
     val regularDriverId: Int? = null, val regularDriver: String = "",
-)
+    /** Asset code (HRS-001 / RGD-001), Tractor_Horse or Rigid_Truck, and the trailer coupled to a horse. */
+    val assetCode: String = "", val truckType: String = "Rigid_Truck", val trailerId: Int? = null,
+    val trailerCode: String = "", val trailerPlate: String = "",
+) {
+    val isHorse get() = truckType == "Tractor_Horse"
+    val unit get() = unitLabel(assetCode, reg)
+}
+
+data class Trailer(val id: Int, val assetCode: String, val plate: String, val type: String, val capacity: Double,
+                   val status: String, val coupledTo: Int?) {
+    val unit get() = unitLabel(assetCode, plate)
+}
+
+fun unitLabel(code: String, plate: String): String = listOf(code, plate).filter { it.isNotBlank() }.joinToString(" · ")
+
+val TRUCK_TYPES = listOf("Tractor_Horse", "Rigid_Truck")
 
 val DEMAND_TYPES = listOf("Customer order", "Branch / depot transfer", "Stock replenishment", "Internal request", "Other")
 
@@ -138,8 +163,14 @@ class Repo(val api: Supabase) {
         Vehicle(it.int("id"), it.str("reg"), it.str("model"), it.str("vehicle_type"), it.num("capacity_t"),
             it.num("odometer"), it.str("status"), it.str("home_depot"), it.str("last_fix"), it.num("last_speed"),
             it.str("licence_expiry"), it.str("insurance_expiry"), it.str("cof_expiry"),
-            if (it.has("assigned_driver_id") && !it.isNull("assigned_driver_id")) it.optInt("assigned_driver_id") else null,
-            it.str("regular_driver"))
+            it.intOrNull("assigned_driver_id"), it.str("regular_driver"), it.str("asset_code"),
+            it.str("truck_type").ifBlank { "Rigid_Truck" }, it.intOrNull("trailer_id"), it.str("trailer_code"),
+            it.str("trailer_plate"))
+    }
+
+    suspend fun trailers(): List<Trailer> = api.select("trailers", "select=*&order=asset_code").map {
+        Trailer(it.int("id"), it.str("asset_code"), it.str("plate"), it.str("trailer_type"), it.num("capacity_t"),
+            it.str("status"), it.intOrNull("current_vehicle_id"))
     }
 
     /** Requesters used before, for the "Requested by" suggestions. */

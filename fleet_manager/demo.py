@@ -118,6 +118,9 @@ def _seed(db: Database) -> None:
     _trip_history(db, rnd, dids)
     _planning(db, rnd, vids, dids, customers)
     _workshop(db, vids)
+    _assets(db, vids, dids)
+    _vault(db, rnd)
+    _releases(db, rnd)
     for i, n in enumerate(["tendai", "farai", "blessing", "tatenda"]):
         db.x("UPDATE drivers SET email=? WHERE id=?", (f"{n}@drivers.example.com", dids[i]))
     fills = db.q("SELECT f.id, f.date, f.litres, f.cost, f.station, v.reg FROM fuel_logs f "
@@ -187,6 +190,121 @@ def _workshop(db: Database, vids: list[int]) -> None:
     workshop.set_status(db, wid, "Waiting parts", when=at(1.5))
     workshop.open_order(db, vids[3], "Defect", "Defect: Wipers smear", "Found on the pre-dispatch checklist.",
                         source="Checklist", priority="Low", when=at(1))
+
+
+def _assets(db: Database, vids: list[int], dids: list[int]) -> None:
+    """Asset codes, the Scania as a horse with trailers (one swap in its history), co-drivers on long trips."""
+    from . import assets
+    now = datetime.now()
+    horse = vids[2]  # Scania R450
+    for vid in vids:
+        ttype = "Tractor_Horse" if vid == horse else "Rigid_Truck"
+        db.x("UPDATE vehicles SET truck_type=?, asset_code=?, chassis_no=? WHERE id=?",
+             (ttype, assets.next_code(db, "HRS" if vid == horse else "RGD"), f"VIN{900000 + vid * 7919}", vid))
+    db.x("UPDATE vehicles SET capacity_t=0 WHERE id=?", (horse,))  # a horse carries nothing itself
+    tids = [db.x("""INSERT INTO trailers (asset_code, plate, trailer_type, chassis_no, capacity_t, axles, status, home_depot)
+                    VALUES (?,?,?,?,?,?,'Active','Harare')""",
+                 (assets.next_code(db, "TRL"), plate, kind, f"TCH{500000 + i * 311}", cap, axles))
+            for i, (plate, kind, cap, axles) in enumerate((("TRL 7781", "Flatbed", 30.0, 3), ("TRL 7782", "Tipper", 32.0, 3),
+                                                           ("TRL 7783", "Tanker", 28.0, 3)))]
+    stamp = lambda days: (now - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")  # noqa: E731
+    assets.couple(db, tids[1], horse, reason="Commissioned", when=stamp(60))
+    assets.couple(db, tids[0], horse, reason="Tipper to workshop: hydraulic leak", when=stamp(20))
+    db.x("UPDATE dispatches SET trailer_id=? WHERE vehicle_id=? AND date < ?", (tids[1], horse, stamp(20)[:10]))
+    db.x("UPDATE dispatches SET trailer_id=? WHERE vehicle_id=? AND date >= ?", (tids[0], horse, stamp(20)[:10]))
+    # long trips get a co-driver (the next driver in the list)
+    for d in db.q("SELECT id, driver_id FROM dispatches WHERE distance_km >= 800"):
+        db.x("UPDATE dispatches SET co_driver_id=? WHERE id=?", (dids[(dids.index(d["driver_id"]) + 1) % len(dids)], d["id"]))
+
+
+def _scan_pdf(title: str, number: str) -> bytes:
+    """A small one-page PDF standing in for a scanned document."""
+    text = f"{title} {number}".replace("(", "").replace(")", "")
+    stream = f"BT /F1 18 Tf 60 760 Td ({text}) Tj ET".encode()
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R "
+            b"/Resources << /Font << /F1 5 0 R >> >> >>",
+            b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, offsets = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, start=1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + o + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    out += f"trailer << /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return out
+
+
+def _vault(db: Database, rnd: random.Random) -> None:
+    """Every truck, trailer and driver gets its DRC documents: mostly valid, some expiring soon, a few expired
+    (holds), and one renewal so the archive is not empty."""
+    from . import vault
+    today = date.today()
+    special = {("trailer", "TRL-003", "TRAILER_INSURANCE"): -4,          # tanker insurance lapsed: trailer on hold
+               ("vehicle", "RGD-002", "CONTROLE_TECHNIQUE"): 12,         # due soon
+               ("driver", "Blessing Dube", "SIX_MONTH_REEVALUATION_CERT"): 9,
+               ("driver", "Tatenda Sibanda", "MEDICAL_FITNESS_CERT"): 25}
+    owners = [("vehicle", v["id"], v["asset_code"]) for v in db.q("SELECT id, asset_code FROM vehicles")] +              [("trailer", t["id"], t["asset_code"]) for t in db.q("SELECT id, asset_code FROM trailers")] +              [("driver", d["id"], d["name"]) for d in db.q("SELECT id, name FROM drivers")]
+    for kind, oid, key in owners:
+        for dt in vault.types_for(kind):
+            if not dt.required and rnd.random() < 0.5:
+                continue
+            days = special.get((kind, key, dt.code), rnd.randint(45, 400))
+            number = f"{dt.code[:3]}-{rnd.randint(100000, 999999)}"
+            issued = (today - timedelta(days=rnd.randint(30, 300))).isoformat()
+            expiry = (today + timedelta(days=days)).isoformat() if dt.expires else None
+            vault.add_version(db, kind, oid, dt.code, document_number=number, expiry_date=expiry, issue_date=issued,
+                              data=_scan_pdf(dt.label, number), filename=f"{dt.code.lower()}_{key}.pdf".replace(" ", "_"),
+                              capture_mode=rnd.choice(("SCAN", "FILE_UPLOAD")),
+                              when=f"{issued} 09:00:00")
+    # one renewal: the horse's insurance was renewed, the old policy is in the archive
+    horse = db.one("SELECT id FROM vehicles WHERE truck_type='Tractor_Horse' LIMIT 1")
+    if horse:
+        number = f"SON-{rnd.randint(100000, 999999)}"
+        vault.add_version(db, "vehicle", horse["id"], "INSURANCE_SONAS", document_number=number,
+                          expiry_date=(today + timedelta(days=365)).isoformat(), issue_date=today.isoformat(),
+                          data=_scan_pdf("Insurance SONAS", number), filename="insurance_renewal.pdf",
+                          capture_device="MOBILE", capture_mode="SCAN")
+    vault.check_expiries(db)
+
+
+def _releases(db: Database, rnd: random.Random) -> None:
+    """Gate history for started trips: plan snapshot, gate pass, recheck runs (some failing first), a few
+    substitutions with reason codes, and pouches back in the safe for completed trips."""
+    from .verifier import CHECKS
+    drivers = [r["id"] for r in db.q("SELECT id FROM drivers ORDER BY id")]
+    trips = db.q("SELECT * FROM dispatches WHERE status IN ('In transit', 'Completed') ORDER BY date, id")
+    per_day: dict[str, int] = {}
+    for d in trips:
+        day = d["date"]
+        per_day[day] = per_day.get(day, 0) + 1
+        gate = f"GP-{day[2:4]}{day[5:7]}{day[8:10]}-{per_day[day]:02d}"
+        planned_driver, reason, note = d["driver_id"], "", ""
+        if rnd.random() < 0.08:  # driver swapped at the gate
+            planned_driver = rnd.choice([x for x in drivers if x != d["driver_id"]])
+            reason, note = "DRIVER_UNAVAILABLE", "planned driver off sick"
+        at = f"{day} 06:{rnd.randint(0, 59):02d}:00"
+        db.x("""UPDATE dispatches SET planned_vehicle_id=vehicle_id, planned_trailer_id=trailer_id,
+                planned_driver_id=?, planned_co_driver_id=co_driver_id, substitution_reason=?, substitution_note=?,
+                released_at=?, released_by='Gate officer', gate_pass_no=?, route_name=origin || ' - ' || destination,
+                planned_departure_at=?, planned_arrival_at=?, planned_turnaround_h=?, planned_fuel_l=ROUND(distance_km / 3.0)
+                WHERE id=?""", (planned_driver, reason, note, at, gate, f"{day} 06:00:00",
+                                f"{day} {min(6 + int((d['distance_km'] or 0) / 2 / 60) + 1, 23):02d}:00:00", 4.0, d["id"]))
+        runs = 2 if rnd.random() < 0.12 else 1  # some trips fail a check first (wrong serial read, pouch label)
+        for run in range(1, runs + 1):
+            failing = 2 if run < runs else None
+            db.many("""INSERT INTO dispatch_verifications (dispatch_id, run_no, stage, check_no, check_name, result,
+                       detail, checked_by, checked_at) VALUES (?,?,'RELEASE',?,?,?,?,'Gate officer',?)""",
+                    [(d["id"], run, n, name, "FAIL" if n == failing else "PASS",
+                      "Document mismatch: serial read wrongly" if n == failing else "ok", at) for n, name in CHECKS.items()])
+    for t in db.q("SELECT id FROM trailers"):
+        open_trip = db.one("SELECT id FROM dispatches WHERE trailer_id=? AND status='In transit' ORDER BY date DESC LIMIT 1",
+                           (t["id"],))
+        if open_trip:
+            db.x("UPDATE trailers SET pouch_status='ISSUED_TO_DRIVER', pouch_dispatch_id=? WHERE id=?",
+                 (open_trip["id"], t["id"]))
 
 
 def _receipt_pdf(f: dict) -> bytes:

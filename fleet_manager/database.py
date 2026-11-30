@@ -139,19 +139,35 @@ class Database:
             ("speed_limit_kmh", "REAL DEFAULT 80"), ("home_depot", "TEXT DEFAULT ''"), ("notes", "TEXT DEFAULT ''"),
             ("provider_id", "INTEGER REFERENCES tracking_providers(id) ON DELETE SET NULL"),
             ("assigned_driver_id", "INTEGER REFERENCES drivers(id) ON DELETE SET NULL"),
+            ("asset_code", "TEXT DEFAULT ''"), ("truck_type", "TEXT DEFAULT 'Rigid_Truck'"),
+            ("chassis_no", "TEXT DEFAULT ''"), ("doc_hold", "TEXT DEFAULT ''"),
         ),
-        "drivers": (("email", "TEXT DEFAULT ''"),),
+        "drivers": (("email", "TEXT DEFAULT ''"), ("doc_hold", "TEXT DEFAULT ''")),
+        "trailers": (("doc_hold", "TEXT DEFAULT ''"), ("pouch_status", "TEXT DEFAULT 'DISPATCH_SAFE'"),
+                     ("pouch_dispatch_id", "INTEGER")),
         "dispatches": (("customer", "TEXT DEFAULT ''"), ("notes", "TEXT DEFAULT ''"), ("started_at", "TEXT"),
                        ("completed_at", "TEXT"), ("completed_by", "TEXT DEFAULT ''"), ("planned_km", "REAL"),
                        ("demand_type", "TEXT DEFAULT ''"), ("requested_by", "TEXT DEFAULT ''"),
                        ("requester_contact", "TEXT DEFAULT ''"), ("order_ref", "TEXT DEFAULT ''"),
                        ("required_date", "TEXT"), ("loaded_t", "REAL"), ("loaded_at", "TEXT"),
-                       ("loaded_by", "TEXT DEFAULT ''")),
+                       ("loaded_by", "TEXT DEFAULT ''"),
+                       ("trailer_id", "INTEGER REFERENCES trailers(id) ON DELETE SET NULL"),
+                       ("co_driver_id", "INTEGER REFERENCES drivers(id) ON DELETE SET NULL"),
+                       # plan (the dispatch form) and actual release (gate)
+                       ("route_name", "TEXT DEFAULT ''"), ("planned_fuel_l", "REAL"),
+                       ("planned_departure_at", "TEXT"), ("planned_arrival_at", "TEXT"),
+                       ("planned_turnaround_h", "REAL"),
+                       ("planned_vehicle_id", "INTEGER REFERENCES vehicles(id) ON DELETE SET NULL"),
+                       ("planned_trailer_id", "INTEGER REFERENCES trailers(id) ON DELETE SET NULL"),
+                       ("planned_driver_id", "INTEGER REFERENCES drivers(id) ON DELETE SET NULL"),
+                       ("planned_co_driver_id", "INTEGER REFERENCES drivers(id) ON DELETE SET NULL"),
+                       ("substitution_reason", "TEXT DEFAULT ''"), ("substitution_note", "TEXT DEFAULT ''"),
+                       ("released_at", "TEXT"), ("released_by", "TEXT DEFAULT ''"), ("gate_pass_no", "TEXT")),
         "fuel_logs": (("driver_id", "INTEGER REFERENCES drivers(id)"), ("source", "TEXT DEFAULT 'Office'"),
                       ("external_id", "TEXT")),
         "trip_sheets": (("source", "TEXT DEFAULT 'Office'"), ("external_id", "TEXT")),
         "gps_points": (("source", "TEXT DEFAULT ''"),),
-        "documents": (("storage_path", "TEXT"),),
+        "documents": (("storage_path", "TEXT"), ("sha256", "TEXT DEFAULT ''")),
         "dispatch_lines": (("stop_no", "INTEGER DEFAULT 1"), ("delivered_qty", "REAL"), ("loaded_qty", "REAL"),
                            ("loaded_weight_t", "REAL")),
         "dispatch_checks": (("category", "TEXT NOT NULL DEFAULT 'Operational'"),),
@@ -173,6 +189,10 @@ class Database:
                     self.con.execute(_pg_ddl(stmt) if self.kind == "postgres" else stmt)
         for table in ("fuel_logs", "trip_sheets"):  # UNIQUE cannot be added with ALTER TABLE in SQLite
             self.con.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS ux_{table}_ext ON {table}(external_id)")
+        from .assets import backfill_asset_codes  # trucks from before asset codes get one (HRS-001, RGD-001...)
+        backfill_asset_codes(self)
+        self.con.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_vehicles_asset ON vehicles(asset_code) "
+                         "WHERE asset_code <> ''")
         if self.kind == "sqlite":
             self.con.commit()
 
@@ -289,11 +309,12 @@ class Database:
 
 
 # tables in foreign-key order, for copying a database to another server
-COPY_ORDER = ("app_settings", "users", "tracking_providers", "drivers", "vehicles", "customers", "dispatches",
+COPY_ORDER = ("app_settings", "users", "tracking_providers", "drivers", "vehicles", "trailers", "customers", "dispatches",
               "dispatch_lines", "dispatch_stops",
               "fuel_logs", "service_logs", "gps_points", "tracking_devices", "vehicle_updates", "trip_sheets",
               "trip_activities", "driver_training", "dispatch_checks", "dispatch_handover", "documents",
-              "mobile_imports", "driver_assignments", "work_orders")
+              "mobile_imports", "driver_assignments", "work_orders", "trailer_couplings",
+              "compliance_documents", "dispatch_verifications", "pouch_custody")
 
 
 def copy_database(src: Database, dst: Database, progress: Any = None) -> dict[str, int]:

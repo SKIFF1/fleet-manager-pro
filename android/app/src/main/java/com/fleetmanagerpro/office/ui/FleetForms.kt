@@ -39,6 +39,8 @@ private fun TextInput(label: String, value: String, onChange: (String) -> Unit, 
 @Composable
 fun VehicleDialog(model: AppModel, id: Int?, onClose: () -> Unit) {
     var reg by remember { mutableStateOf("") }
+    var assetCode by remember { mutableStateOf("") }
+    var truckType by remember { mutableStateOf("Tractor_Horse") }
     var vModel by remember { mutableStateOf("") }
     var type by remember { mutableStateOf(VEHICLE_TYPES[0]) }
     var capacity by remember { mutableStateOf(0.0) }
@@ -61,7 +63,8 @@ fun VehicleDialog(model: AppModel, id: Int?, onClose: () -> Unit) {
             val v = model.repo.record("vehicles", id)
             regularId = if (v.isNull("assigned_driver_id")) null else v.optInt("assigned_driver_id")
             savedRegularId = regularId
-            reg = v.text("reg"); vModel = v.text("model"); type = v.text("vehicle_type").ifBlank { type }
+            reg = v.text("reg"); assetCode = v.text("asset_code")
+            truckType = v.text("truck_type").ifBlank { "Rigid_Truck" }; vModel = v.text("model"); type = v.text("vehicle_type").ifBlank { type }
             capacity = v.number("capacity_t"); odometer = v.number("odometer"); depot = v.text("home_depot")
             tracker = v.text("tracker_id"); limit = v.number("speed_limit_kmh").takeIf { it > 0 } ?: 80.0
             licence = v.text("licence_expiry"); insurance = v.text("insurance_expiry"); cof = v.text("cof_expiry")
@@ -75,7 +78,12 @@ fun VehicleDialog(model: AppModel, id: Int?, onClose: () -> Unit) {
         text = {
             if (!loaded) { Loading(); return@AlertDialog }
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextInput("Registration *", reg, { reg = it.uppercase() })
+                TextInput("Plate number *", reg, { reg = it.uppercase() })
+                TextInput("Asset code", assetCode, { assetCode = it.uppercase() },
+                    if (id == null) "Empty: next free code (HRS-... / RGD-...)" else "")
+                Dropdown("Truck type", com.fleetmanagerpro.office.data.TRUCK_TYPES, truckType,
+                    { if (it == "Tractor_Horse") "Horse (tractor unit)" else "Rigid truck" }, { truckType = it },
+                    Modifier.fillMaxWidth())
                 TextInput("Make / model", vModel, { vModel = it })
                 Dropdown("Type", VEHICLE_TYPES, type, { it }, { type = it }, Modifier.fillMaxWidth())
                 NumberField("Capacity", capacity, { capacity = it }, Modifier.fillMaxWidth(), "t")
@@ -97,7 +105,7 @@ fun VehicleDialog(model: AppModel, id: Int?, onClose: () -> Unit) {
         confirmButton = {
             Button(enabled = loaded && !busy && reg.isNotBlank() && datesOk, onClick = {
                 busy = true
-                val p = JSONObject().put("reg", reg.trim()).put("model", vModel.trim()).put("vehicle_type", type)
+                val p = JSONObject().put("reg", reg.trim()).put("asset_code", assetCode.trim()).put("truck_type", truckType).put("model", vModel.trim()).put("vehicle_type", type)
                     .put("capacity_t", capacity).put("odometer", odometer).put("home_depot", depot.trim())
                     .put("tracker_id", tracker.trim()).put("speed_limit_kmh", limit).put("licence_expiry", licence)
                     .put("insurance_expiry", insurance).put("cof_expiry", cof).put("status", status)

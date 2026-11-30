@@ -39,7 +39,8 @@ begin
                            'fuel_logs', 'service_logs',
                            'gps_points', 'vehicle_updates', 'trip_sheets', 'trip_activities', 'driver_training',
                            'dispatch_checks', 'dispatch_handover', 'documents', 'driver_assignments',
-                           'work_orders'] loop
+                           'work_orders', 'trailers', 'trailer_couplings',
+                           'compliance_documents', 'dispatch_verifications', 'pouch_custody'] loop
     execute format('alter table fleet.%I enable row level security', t);
     execute format('drop policy if exists office_all on fleet.%I', t);
     execute format('create policy office_all on fleet.%I for all to authenticated '
@@ -74,6 +75,12 @@ begin
       raise exception 'Complete the pre-dispatch checklist and get the driver''s countersign before starting the trip'
         using errcode = 'check_violation';
     end if;
+    -- compliance vault: nothing on DOCUMENT_HOLD / EVALUATION_OVERDUE leaves the yard
+    if fleet.hold_reason(new.vehicle_id, new.trailer_id, new.driver_id, new.co_driver_id) <> '' then
+      raise exception 'On document hold: %', fleet.hold_reason(new.vehicle_id, new.trailer_id, new.driver_id,
+                                                                  new.co_driver_id)
+        using errcode = 'check_violation';
+    end if;
   end if;
   if new.status = 'Completed' and (tg_op = 'INSERT' or coalesce(old.status, '') not in ('In transit', 'Completed')) then
     raise exception 'Only a trip in transit can be completed (start it first)' using errcode = 'check_violation';
@@ -90,20 +97,24 @@ create trigger dispatch_gate before insert or update of status on fleet.dispatch
 drop view if exists fleet.v_dispatches, fleet.v_vehicles, fleet.v_fuel, fleet.v_documents;
 
 create or replace view fleet.v_dispatches with (security_invoker = true) as
-  select d.*, v.reg, v.capacity_t, dr.name as driver,
+  select d.*, v.reg, v.asset_code, coalesce(t.capacity_t, v.capacity_t) as capacity_t, dr.name as driver,
+         t.asset_code as trailer_code, t.plate as trailer_plate, co.name as co_driver,
          (select count(*) from fleet.dispatch_lines l where l.dispatch_id = d.id) as line_count,
          (select count(*) from fleet.documents x where x.entity_type = 'dispatch' and x.entity_id = d.id) as doc_count,
          (select count(*) from fleet.dispatch_checks c where c.dispatch_id = d.id and c.status <> 'Not checked') as checks_done,
          (select count(*) from fleet.dispatch_checks c where c.dispatch_id = d.id and c.status = 'Fail') as check_fails
-  from fleet.dispatches d join fleet.vehicles v on v.id = d.vehicle_id join fleet.drivers dr on dr.id = d.driver_id;
+  from fleet.dispatches d join fleet.vehicles v on v.id = d.vehicle_id join fleet.drivers dr on dr.id = d.driver_id
+  left join fleet.trailers t on t.id = d.trailer_id left join fleet.drivers co on co.id = d.co_driver_id;
 
 create or replace view fleet.v_vehicles with (security_invoker = true) as
   select v.id, v.reg, v.model, v.vehicle_type, v.capacity_t, v.odometer, v.status, v.home_depot, v.tracker_id,
          v.licence_expiry, v.insurance_expiry, v.cof_expiry, v.last_service_km, v.service_interval_km,
          v.last_service_date, v.service_interval_days, v.assigned_driver_id, rd.name as regular_driver,
+         v.asset_code, v.truck_type, ct.id as trailer_id, ct.asset_code as trailer_code, ct.plate as trailer_plate,
          g.ts as last_fix, g.speed as last_speed, g.lat as last_lat, g.lon as last_lon
   from fleet.vehicles v
   left join fleet.drivers rd on rd.id = v.assigned_driver_id
+  left join fleet.trailers ct on ct.current_vehicle_id = v.id and ct.status = 'Active'
   left join lateral (select ts, speed, lat, lon from fleet.gps_points p where p.vehicle_id = v.id
                      order by ts desc limit 1) g on true;
 
@@ -134,6 +145,18 @@ create or replace function fleet.company_name() returns text language sql stable
   select case when fleet.is_office() then (select value from fleet.app_settings where key = 'company_name') end
 $$;
 
+-- the document hold (compliance vault) of the resources on a dispatch; '' when none is on hold
+create or replace function fleet.hold_reason(p_vehicle integer, p_trailer integer, p_driver integer,
+                                             p_co_driver integer) returns text language sql stable as $$
+  select coalesce(string_agg(x, '; '), '') from (
+    select 'Truck ' || coalesce(nullif(asset_code, ''), reg) || ': ' || doc_hold as x from fleet.vehicles
+     where id = p_vehicle and coalesce(doc_hold, '') <> ''
+    union all select 'Trailer ' || asset_code || ': ' || doc_hold from fleet.trailers
+     where id = p_trailer and coalesce(doc_hold, '') <> ''
+    union all select 'Driver ' || name || ': ' || doc_hold from fleet.drivers
+     where id in (p_driver, p_co_driver) and coalesce(doc_hold, '') <> '') h
+$$;
+
 create or replace function fleet.save_dispatch(p jsonb) returns integer language plpgsql as $$
 declare
   v_id integer := nullif(p ->> 'id', '')::integer;
@@ -149,6 +172,12 @@ begin
   if jsonb_array_length(v_lines) = 0 then
     raise exception 'A dispatch needs at least one load line';
   end if;
+  if fleet.hold_reason((p ->> 'vehicle_id')::integer, nullif(p ->> 'trailer_id', '')::integer,
+                       (p ->> 'driver_id')::integer, nullif(p ->> 'co_driver_id', '')::integer) <> '' then
+    raise exception 'On document hold: %. Renew the documents in the compliance vault or choose others.',
+      fleet.hold_reason((p ->> 'vehicle_id')::integer, nullif(p ->> 'trailer_id', '')::integer,
+                        (p ->> 'driver_id')::integer, nullif(p ->> 'co_driver_id', '')::integer);
+  end if;
   if exists (select 1 from jsonb_array_elements(v_lines) l where coalesce(l ->> 'product', '') = '') then
     raise exception 'Every load line needs a product';
   end if;
@@ -158,7 +187,8 @@ begin
   if v_id is null then
     insert into fleet.dispatches (ref, date, vehicle_id, driver_id, origin, destination, customer, product_line,
                                   tonnage, distance_km, revenue, driver_cost, toll_cost, other_cost, status, notes,
-                                  demand_type, requested_by, requester_contact, order_ref, required_date)
+                                  demand_type, requested_by, requester_contact, order_ref, required_date,
+                                  trailer_id, co_driver_id)
     values (p ->> 'ref', p ->> 'date', (p ->> 'vehicle_id')::integer, (p ->> 'driver_id')::integer,
             coalesce(p ->> 'origin', ''), coalesce(p ->> 'destination', ''), coalesce(p ->> 'customer', ''), v_prod,
             round(v_t::numeric, 3), coalesce((p ->> 'distance_km')::double precision, 0),
@@ -166,7 +196,8 @@ begin
             coalesce((p ->> 'toll_cost')::double precision, 0), coalesce((p ->> 'other_cost')::double precision, 0),
             'Planned', coalesce(p ->> 'notes', ''),  -- a new dispatch always starts Planned
             coalesce(p ->> 'demand_type', ''), coalesce(p ->> 'requested_by', ''),
-            coalesce(p ->> 'requester_contact', ''), coalesce(p ->> 'order_ref', ''), nullif(p ->> 'required_date', ''))
+            coalesce(p ->> 'requester_contact', ''), coalesce(p ->> 'order_ref', ''), nullif(p ->> 'required_date', ''),
+            nullif(p ->> 'trailer_id', '')::integer, nullif(p ->> 'co_driver_id', '')::integer)
     returning id into v_id;
   else
     update fleet.dispatches set ref = p ->> 'ref', date = p ->> 'date', vehicle_id = (p ->> 'vehicle_id')::integer,
@@ -184,7 +215,9 @@ begin
            requested_by = coalesce(p ->> 'requested_by', requested_by),
            requester_contact = coalesce(p ->> 'requester_contact', requester_contact),
            order_ref = coalesce(p ->> 'order_ref', order_ref),
-           required_date = case when p ? 'required_date' then nullif(p ->> 'required_date', '') else required_date end
+           required_date = case when p ? 'required_date' then nullif(p ->> 'required_date', '') else required_date end,
+           trailer_id = case when p ? 'trailer_id' then nullif(p ->> 'trailer_id', '')::integer else trailer_id end,
+           co_driver_id = case when p ? 'co_driver_id' then nullif(p ->> 'co_driver_id', '')::integer else co_driver_id end
      where id = v_id;
     if not found then raise exception 'Dispatch % not found', v_id; end if;
     select coalesce(jsonb_agg(to_jsonb(l)), '[]'::jsonb) into v_old from fleet.dispatch_lines l where dispatch_id = v_id;
@@ -256,12 +289,32 @@ begin
      or not exists (select 1 from fleet.dispatch_handover where dispatch_id = p_id and acknowledged = 1) then
     raise exception 'Complete the pre-dispatch checklist and get the driver''s countersign before starting the trip';
   end if;
-  update fleet.dispatches set status = 'In transit', started_at = p_at where id = p_id and status = 'Planned'
+  -- release record as on Windows: plan snapshot, gate pass number, who released it, trailer pouch issued
+  -- (the phone's own 6-check gate recheck comes with camera scanning; the PC runs it before release)
+  update fleet.dispatches set status = 'In transit', started_at = p_at,
+         planned_vehicle_id = coalesce(planned_vehicle_id, vehicle_id),
+         planned_trailer_id = case when planned_vehicle_id is null then trailer_id else planned_trailer_id end,
+         planned_driver_id = coalesce(planned_driver_id, driver_id),
+         planned_co_driver_id = case when planned_driver_id is null then co_driver_id else planned_co_driver_id end,
+         released_at = p_at, released_by = fleet.actor(),
+         gate_pass_no = coalesce(gate_pass_no, 'GP-' || to_char(p_at::date, 'YYMMDD') || '-' || lpad((
+           select count(*) + 1 from fleet.dispatches x
+            where x.gate_pass_no like 'GP-' || to_char(p_at::date, 'YYMMDD') || '-%')::text, 2, '0'))
+   where id = p_id and status = 'Planned'
   returning * into d;
   if d.id is null then raise exception 'Only a planned dispatch can be started'; end if;
+  if d.trailer_id is not null then
+    if exists (select 1 from fleet.trailers where id = d.trailer_id and pouch_status = 'ISSUED_TO_DRIVER'
+               and pouch_dispatch_id is distinct from d.id) then
+      raise exception 'The original document pouch of this trailer is still out on another trip: return it to the safe';
+    end if;
+    update fleet.trailers set pouch_status = 'ISSUED_TO_DRIVER', pouch_dispatch_id = d.id where id = d.trailer_id;
+    insert into fleet.pouch_custody (trailer_id, dispatch_id, status, at, by_user, driver_id)
+    values (d.trailer_id, d.id, 'ISSUED_TO_DRIVER', p_at, fleet.actor(), d.driver_id);
+  end if;
   insert into fleet.vehicle_updates (vehicle_id, ts, kind, message, author)
-  values (d.vehicle_id, p_at, 'Status', 'Trip ' || d.ref || ' started: ' || d.origin || ' to ' || d.destination,
-          fleet.actor());
+  values (d.vehicle_id, p_at, 'Status', 'Trip ' || d.ref || ' released (' || d.gate_pass_no || '): ' || d.origin
+          || ' to ' || d.destination, fleet.actor());
 end $$;
 
 create or replace function fleet.complete_trip(p_id integer, p_at text, p_start double precision,
@@ -425,7 +478,8 @@ grant execute on function fleet.is_office(), fleet.actor(), fleet.company_name()
   fleet.set_check(integer, text, text, text, text), fleet.tick_all(integer, text, text),
   fleet.countersign(integer, boolean, text), fleet.add_document(jsonb),
   fleet.add_fuel(jsonb), fleet.document_content(integer), fleet.dashboard(text),
-  fleet.record_loaded(integer, jsonb, text), fleet.set_regular_driver(integer, integer) to authenticated;
+  fleet.record_loaded(integer, jsonb, text), fleet.set_regular_driver(integer, integer),
+  fleet.hold_reason(integer, integer, integer, integer) to authenticated;
 revoke execute on all functions in schema fleet from anon;
 
 -- Storage: office accounts may upload and read anything in the private bucket

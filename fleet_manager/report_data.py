@@ -59,7 +59,9 @@ def r_dispatch(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
     out = []
     for d in a.dispatch_rows(s, e, vid):
         c = a.costing(d)
-        out.append({"Ref": d["ref"], "Date": d["date"], "Vehicle": d["reg"], "Driver": d["driver"],
+        out.append({"Ref": d["ref"], "Date": d["date"], "Horse / truck code": d["horse_code"] or "",
+                    "Vehicle": d["reg"], "Trailer code": d["trailer_code"] or "", "Trailer plate": d["trailer_plate"] or "",
+                    "Driver": d["driver"], "Co-driver": d["co_driver"] or "",
                     "Route": f"{d['origin']} > {d['destination']}", "Product line": d["product_line"],
                     "Tonnes": d["tonnage"], "km": d["distance_km"], "Revenue": d["revenue"],
                     "Fuel (est)": c["fuel"], "Driver cost": d["driver_cost"], "Toll": d["toll_cost"],
@@ -153,16 +155,19 @@ def r_planned_actual(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]
     from .planning import variance
     out = []
     for r in a.db.q(
-            """SELECT d.date, d.ref, v.reg, dr.name AS driver, d.requested_by, d.order_ref, d.status, d.loaded_at,
+            """SELECT d.date, d.ref, v.reg, v.asset_code, dr.name AS driver, d.requested_by, d.order_ref, d.status,
+                      d.loaded_at, t.asset_code AS trailer_code, t.plate AS trailer_plate, co.name AS co_driver,
                       l.product, l.unit, l.quantity, l.weight_t, l.loaded_qty, l.loaded_weight_t
                FROM dispatch_lines l JOIN dispatches d ON d.id=l.dispatch_id
                JOIN vehicles v ON v.id=d.vehicle_id JOIN drivers dr ON dr.id=d.driver_id
+               LEFT JOIN trailers t ON t.id=d.trailer_id LEFT JOIN drivers co ON co.id=d.co_driver_id
                WHERE d.date BETWEEN ? AND ? AND (? IS NULL OR d.vehicle_id=?) AND d.status <> 'Cancelled'
                ORDER BY d.date, d.ref, l.line_no""", (s, e, vid, vid)):
         recorded = r["loaded_at"] is not None
         diff, pct, flag = variance(r["quantity"], r["loaded_qty"]) if recorded else (0.0, 0.0, "")
-        out.append({"Date": r["date"], "Ref": r["ref"], "Vehicle": r["reg"], "Driver": r["driver"],
-                    "Requested by": r["requested_by"] or "", "Order ref": r["order_ref"] or "",
+        out.append({"Date": r["date"], "Ref": r["ref"], "Horse / truck code": r["asset_code"] or "",
+                    "Vehicle": r["reg"], "Trailer code": r["trailer_code"] or "", "Trailer plate": r["trailer_plate"] or "",
+                    "Driver": r["driver"], "Co-driver": r["co_driver"] or "", "Requested by": r["requested_by"] or "", "Order ref": r["order_ref"] or "",
                     "Product": r["product"], "Unit": r["unit"], "Planned qty": r["quantity"] or 0.0,
                     "Loaded qty": (r["loaded_qty"] if r["loaded_qty"] is not None else r["quantity"] or 0.0)
                     if recorded else None,
@@ -218,6 +223,106 @@ def r_work_orders(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
     return out
 
 
+def r_couplings(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """Every trailer couple / uncouple / swap in the period (and couplings still in place)."""
+    from .assets import coupling_history
+    out = []
+    for c in coupling_history(a.db, vehicle_id=vid):
+        if not (s <= c["coupled_at"][:10] <= e or (c["uncoupled_at"] or "9999")[:10] >= s >= c["coupled_at"][:10]):
+            continue
+        out.append({"Trailer code": c["trailer_code"], "Trailer plate": c["trailer_plate"],
+                    "Horse code": c["horse_code"], "Horse plate": c["horse_plate"], "Coupled": c["coupled_at"][:16],
+                    "Uncoupled": (c["uncoupled_at"] or "")[:16] or "still coupled", "Dispatch": c["dispatch_ref"] or "",
+                    "Reason": c["reason"] or "", "By": c["coupled_by"] or ""})
+    return out
+
+
+def _vault_rows(a: Analytics, owner_types: tuple[str, ...], status: str | None) -> list[Row]:
+    from .vault import OWNERS, records
+    out = []
+    for r in records(a.db, status):
+        if r["owner_type"] not in owner_types:
+            continue
+        state = {"EXPIRING_SOON": "EXPIRING SOON", "EXPIRED": "EXPIRED", "VALID": "Valid", "NO_EXPIRY": "No expiry",
+                 "EXPIRED_ARCHIVED": "Archived"}.get(r["state"], r["state"])
+        out.append({"Owner type": OWNERS[r["owner_type"]][1], "Owner": r["owner"], "Document": r["label"],
+                    "Code": r["doc_code"], "Number": r["document_number"], "Issued": r["issue_date"] or "",
+                    "Expires": r["expiry_date"] or "", "Days left": r["days_left"], "State": state,
+                    "Version": r["version"], "Capture": f"{r['capture_device']} {r['capture_mode']}",
+                    "Added by": r["created_by"] or "", "Added": (r["created_at"] or "")[:16],
+                    "Archived": (r["archived_at"] or "")[:16], "Archived by": r["archived_by"] or "",
+                    "SHA-256": r["sha256_hash"] or ""})
+    return sorted(out, key=lambda r: (r["Days left"] is None, r["Days left"] or 0))
+
+
+def r_asset_docs(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """Active truck / horse and trailer documents with days left (whole fleet)."""
+    return _vault_rows(a, ("vehicle", "trailer"), "ACTIVE")
+
+
+def r_driver_docs(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    return _vault_rows(a, ("driver",), "ACTIVE")
+
+
+def r_archive(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """Every superseded version (EXPIRED_ARCHIVED), with who archived it."""
+    return _vault_rows(a, ("vehicle", "trailer", "driver"), "EXPIRED_ARCHIVED")
+
+
+def r_holds(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """Owners on DOCUMENT_HOLD / EVALUATION_OVERDUE now, and missing required documents."""
+    from .vault import OWNERS, missing, owner_name, owners
+    out = []
+    for t in OWNERS:
+        for o in owners(a.db, t):
+            gaps = missing(a.db, t, o["id"])
+            if o["doc_hold"] or gaps:
+                out.append({"Owner type": OWNERS[t][1], "Owner": owner_name(a.db, t, o["id"]),
+                            "Hold": "ON HOLD" if o["doc_hold"] else "OK", "Reason": o["doc_hold"] or "",
+                            "Missing required documents": ", ".join(gaps)})
+    return out
+
+
+def r_substitutions(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """Released trips: planned against actual horse, trailer, driver and co-driver, with the reason code."""
+    from .assets import unit_label
+    rows = a.db.q("""SELECT d.ref, d.date, d.released_at, d.gate_pass_no, d.substitution_reason, d.substitution_note,
+                            pv.asset_code AS pv_code, pv.reg AS pv_reg, av.asset_code AS av_code, av.reg AS av_reg,
+                            pt.asset_code AS pt_code, pt.plate AS pt_plate, atr.asset_code AS at_code, atr.plate AS at_plate,
+                            pd.name AS pd, ad.name AS ad, pc.name AS pc, ac.name AS ac
+                     FROM dispatches d
+                     LEFT JOIN vehicles pv ON pv.id = d.planned_vehicle_id JOIN vehicles av ON av.id = d.vehicle_id
+                     LEFT JOIN trailers pt ON pt.id = d.planned_trailer_id LEFT JOIN trailers atr ON atr.id = d.trailer_id
+                     LEFT JOIN drivers pd ON pd.id = d.planned_driver_id JOIN drivers ad ON ad.id = d.driver_id
+                     LEFT JOIN drivers pc ON pc.id = d.planned_co_driver_id LEFT JOIN drivers ac ON ac.id = d.co_driver_id
+                     WHERE d.released_at IS NOT NULL AND d.date BETWEEN ? AND ? AND (? IS NULL OR d.vehicle_id = ?)
+                     ORDER BY d.date, d.ref""", (s, e, vid, vid))
+    out = []
+    for r in rows:
+        pairs = {"Horse / truck": (unit_label(r["pv_code"], r["pv_reg"]), unit_label(r["av_code"], r["av_reg"])),
+                 "Trailer": (unit_label(r["pt_code"], r["pt_plate"]), unit_label(r["at_code"], r["at_plate"])),
+                 "Driver": (r["pd"] or "", r["ad"] or ""), "Co-driver": (r["pc"] or "", r["ac"] or "")}
+        changed = [k for k, (p, x) in pairs.items() if p != x]
+        row = {"Ref": r["ref"], "Date": r["date"], "Gate pass": r["gate_pass_no"] or "",
+               "Released": (r["released_at"] or "")[:16]}
+        for k, (p, x) in pairs.items():
+            row[f"Planned {k.lower()}"], row[f"Actual {k.lower()}"] = p, x
+        row.update({"Substituted": ", ".join(changed) or "none", "Reason code": r["substitution_reason"] or "",
+                    "Note": r["substitution_note"] or "", "Flag": "SUBSTITUTION" if changed else ""})
+        out.append(row)
+    return out
+
+
+def r_rechecks(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """Every gate recheck run: the 6 checks with PASS / FAIL, who and when."""
+    return [{"Ref": r["ref"], "Run": r["run_no"], "Stage": r["stage"], "When": (r["checked_at"] or "")[:16],
+             "By": r["checked_by"], "#": r["check_no"], "Check": r["check_name"], "Result": r["result"],
+             "Detail": r["detail"]}
+            for r in a.db.q("""SELECT v.*, d.ref FROM dispatch_verifications v JOIN dispatches d ON d.id = v.dispatch_id
+                               WHERE substr(v.checked_at, 1, 10) BETWEEN ? AND ? AND (? IS NULL OR d.vehicle_id = ?)
+                               ORDER BY v.checked_at, d.ref, v.run_no, v.check_no""", (s, e, vid, vid))]
+
+
 def r_my_kpis(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
     """The KPIs the signed-in user picked (Dashboard > Choose KPIs), against the previous period. Fleet-wide."""
     from .kpis import scorecard
@@ -242,6 +347,9 @@ REPORTS: dict[str, ReportFn] = {
     "Dispatch register (tonnage, costing, flags)": r_dispatch,
     "Planned vs actual loaded": r_planned_actual,
     "Demand by requester (where loads come from)": r_demand,
+    "Trailer coupling history (swaps)": r_couplings,
+    "Plan vs actual resources (substitutions)": r_substitutions,
+    "Gate recheck results (6 checks)": r_rechecks,
     "Pre-dispatch checklist results": r_pre_dispatch,
     "Product line performance": r_product,
     "Driver performance": r_driver,
@@ -250,4 +358,8 @@ REPORTS: dict[str, ReportFn] = {
     "Workshop work orders": r_work_orders,
     "Workshop targets scorecard": r_workshop_targets,
     "Service & document reminders": r_reminders,
+    "Truck & trailer documents (vault)": r_asset_docs,
+    "Driver compliance documents (vault)": r_driver_docs,
+    "Expired document archive": r_archive,
+    "Document holds and missing documents": r_holds,
 }

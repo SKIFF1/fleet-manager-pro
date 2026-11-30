@@ -34,6 +34,11 @@ class Analytics:
     def _veh(self, vid: int) -> Row | None:
         return self._by_id("vehicles").get(vid)
 
+    def unit_capacity(self, v: Row, trailer_id: int | None) -> float:
+        """Payload of the unit on a dispatch: the trailer's for a horse with a trailer, else the truck's."""
+        t = self._by_id("trailers").get(trailer_id) if trailer_id else None
+        return float(t["capacity_t"] or 0) if t and t["capacity_t"] else float(v["capacity_t"] or 0)
+
     def _drv(self, did: int) -> Row | None:
         return self._by_id("drivers").get(did)
 
@@ -164,7 +169,10 @@ class Analytics:
                 exp = parse_date(v[key])
                 if exp and exp < when:
                     out.append(f"{label} expired {exp}")
-            cap = v["capacity_t"]
+            cap = self.unit_capacity(v, d.get("trailer_id"))
+            t = self._by_id("trailers").get(d.get("trailer_id")) if d.get("trailer_id") else None
+            if t and t["status"] != "Active":
+                out.append(f"Trailer {t['asset_code']} status is '{t['status']}'")
             if cap > 0 and d["tonnage"] > cap:
                 out.append(f"Overload: {d['tonnage']:.1f} t on {cap:.1f} t capacity")
             elif cap > 0 and d["tonnage"] / cap * 100 < MIN_LOAD_FACTOR_PCT:
@@ -237,8 +245,10 @@ class Analytics:
 
     def dispatch_rows(self, start: str, end: str, vid: int | None = None) -> list[Row]:
         return self.db.q(
-            """SELECT d.*, v.reg AS reg, dr.name AS driver FROM dispatches d
-               JOIN vehicles v ON v.id = d.vehicle_id JOIN drivers dr ON dr.id = d.driver_id
+            """SELECT d.*, v.reg AS reg, v.asset_code AS horse_code, dr.name AS driver,
+                      t.asset_code AS trailer_code, t.plate AS trailer_plate, co.name AS co_driver
+               FROM dispatches d JOIN vehicles v ON v.id = d.vehicle_id JOIN drivers dr ON dr.id = d.driver_id
+               LEFT JOIN trailers t ON t.id = d.trailer_id LEFT JOIN drivers co ON co.id = d.co_driver_id
                WHERE d.date BETWEEN ? AND ? AND (? IS NULL OR d.vehicle_id = ?) ORDER BY d.date, d.id""",
             (start, end, vid, vid))
 
@@ -272,8 +282,7 @@ class Analytics:
             total = f["c"] + maint + drv + toll + oth
             kmpl = div(km, f["l"])
             life = self.fuel_stats(i)[0]
-            cap = v["capacity_t"]
-            loads = [d["tonnage"] / cap * 100 for d in ds] if cap > 0 else []
+            loads = [d["tonnage"] / c * 100 for d in ds if (c := self.unit_capacity(v, d.get("trailer_id"))) > 0]
             kg_per_km = div(tonnes * 1000.0, km)
             out.append({
                 "Vehicle": v["reg"], "Trips": len(ds), "Distance km": km, "GPS km": self.gps_km(i, start, end),
