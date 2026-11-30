@@ -120,6 +120,7 @@ def _seed(db: Database) -> None:
     _workshop(db, vids)
     _assets(db, vids, dids)
     _vault(db, rnd)
+    _releases(db, rnd)
     for i, n in enumerate(["tendai", "farai", "blessing", "tatenda"]):
         db.x("UPDATE drivers SET email=? WHERE id=?", (f"{n}@drivers.example.com", dids[i]))
     fills = db.q("SELECT f.id, f.date, f.litres, f.cost, f.station, v.reg FROM fuel_logs f "
@@ -267,6 +268,43 @@ def _vault(db: Database, rnd: random.Random) -> None:
                           data=_scan_pdf("Insurance SONAS", number), filename="insurance_renewal.pdf",
                           capture_device="MOBILE", capture_mode="SCAN")
     vault.check_expiries(db)
+
+
+def _releases(db: Database, rnd: random.Random) -> None:
+    """Gate history for started trips: plan snapshot, gate pass, recheck runs (some failing first), a few
+    substitutions with reason codes, and pouches back in the safe for completed trips."""
+    from .verifier import CHECKS
+    drivers = [r["id"] for r in db.q("SELECT id FROM drivers ORDER BY id")]
+    trips = db.q("SELECT * FROM dispatches WHERE status IN ('In transit', 'Completed') ORDER BY date, id")
+    per_day: dict[str, int] = {}
+    for d in trips:
+        day = d["date"]
+        per_day[day] = per_day.get(day, 0) + 1
+        gate = f"GP-{day[2:4]}{day[5:7]}{day[8:10]}-{per_day[day]:02d}"
+        planned_driver, reason, note = d["driver_id"], "", ""
+        if rnd.random() < 0.08:  # driver swapped at the gate
+            planned_driver = rnd.choice([x for x in drivers if x != d["driver_id"]])
+            reason, note = "DRIVER_UNAVAILABLE", "planned driver off sick"
+        at = f"{day} 06:{rnd.randint(0, 59):02d}:00"
+        db.x("""UPDATE dispatches SET planned_vehicle_id=vehicle_id, planned_trailer_id=trailer_id,
+                planned_driver_id=?, planned_co_driver_id=co_driver_id, substitution_reason=?, substitution_note=?,
+                released_at=?, released_by='Gate officer', gate_pass_no=?, route_name=origin || ' - ' || destination,
+                planned_departure_at=?, planned_arrival_at=?, planned_turnaround_h=?, planned_fuel_l=ROUND(distance_km / 3.0)
+                WHERE id=?""", (planned_driver, reason, note, at, gate, f"{day} 06:00:00",
+                                f"{day} {min(6 + int((d['distance_km'] or 0) / 2 / 60) + 1, 23):02d}:00:00", 4.0, d["id"]))
+        runs = 2 if rnd.random() < 0.12 else 1  # some trips fail a check first (wrong serial read, pouch label)
+        for run in range(1, runs + 1):
+            failing = 2 if run < runs else None
+            db.many("""INSERT INTO dispatch_verifications (dispatch_id, run_no, stage, check_no, check_name, result,
+                       detail, checked_by, checked_at) VALUES (?,?,'RELEASE',?,?,?,?,'Gate officer',?)""",
+                    [(d["id"], run, n, name, "FAIL" if n == failing else "PASS",
+                      "Document mismatch: serial read wrongly" if n == failing else "ok", at) for n, name in CHECKS.items()])
+    for t in db.q("SELECT id FROM trailers"):
+        open_trip = db.one("SELECT id FROM dispatches WHERE trailer_id=? AND status='In transit' ORDER BY date DESC LIMIT 1",
+                           (t["id"],))
+        if open_trip:
+            db.x("UPDATE trailers SET pouch_status='ISSUED_TO_DRIVER', pouch_dispatch_id=? WHERE id=?",
+                 (open_trip["id"], t["id"]))
 
 
 def _receipt_pdf(f: dict) -> bytes:

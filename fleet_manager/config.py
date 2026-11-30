@@ -3,7 +3,7 @@ import os
 
 # ───────────────────────────── CONFIG ─────────────────────────────
 APP_NAME = "Fleet Manager Pro"
-APP_VERSION = "2.7.0"
+APP_VERSION = "2.8.0"
 APP_DEVELOPER = "Regards Pvt Ltd"
 APP_AUTHOR = "Stanley Mutocho"
 DB_PATH = Path(os.environ.get("FLEET_DB", Path.home() / "fleet_manager.db"))
@@ -28,6 +28,13 @@ WO_TARGETS = {"wo_target_on_time_pct": ("Jobs done by their due date", 90.0, "%"
               "wo_target_max_days": ("Most days a truck may be off the road per job", 3.0, "days"),
               "wo_target_availability_pct": ("Fleet availability (trucks on the road)", 95.0, "%"),
               "wo_target_cost_per_km": ("Maintenance cost per km", 0.15, "/km")}
+SUBSTITUTION_REASONS = ("BREAKDOWN", "DOCUMENT_HOLD", "DRIVER_UNAVAILABLE", "IN_WORKSHOP", "CAPACITY_CHANGE",
+                        "OPERATIONAL_REQUEST", "OTHER")
+LICENCE_CLASSES = ("B", "C", "CE", "D", "E", "Class 1", "Class 2", "Class 3", "Class 4")
+SERIAL_MATCH_MODES = ("EXACT", "LAST_6")
+TRIP_ATTACHMENTS = ("Trailer pairing confirmation", "Waybill / loading manifest", "HOD request",
+                    "Off-site authorization")
+POST_TRIP_ATTACHMENTS = ("Delivery note / POD", "Accident report")
 DEMAND_TYPES = ("Customer order", "Branch / depot transfer", "Stock replenishment", "Internal request", "Other")
 TRACK_ONLINE_MIN = 15         # last GPS fix within this many minutes = Online
 TRACK_IDLE_HOURS = 24         # last fix within this many hours = Idle, older = Offline
@@ -43,7 +50,8 @@ ASSET_PREFIX = {"Tractor_Horse": "HRS", "Rigid_Truck": "RGD", "trailer": "TRL"}
 VEHICLE_TYPES = ("Heavy duty", "Light duty", "Service van", "Utility")
 VEHICLE_STATUSES = ("Active", "In workshop", "Retired")
 UNITS = ("t", "kg", "L", "m\u00b3", "pallets", "cartons", "crates", "bags", "bunches", "units")
-DOC_TYPES = ("Driver licence", "ID / passport", "Medical certificate", "Training certificate", "Credentials / permit",
+DOC_TYPES = ("Trailer pairing confirmation", "Waybill / loading manifest", "HOD request", "Off-site authorization",
+             "Gate pass", "Accident report", "Driver licence", "ID / passport", "Medical certificate", "Training certificate", "Credentials / permit",
              "Vehicle licence", "Insurance", "Certificate of fitness", "Fuel receipt (POP)", "Delivery note / POD",
              "Waybill / invoice", "Pre-dispatch checklist", "Trip sheet", "Receipt", "Incident report", "Other")
 DOC_ENTITIES = {"driver": "Driver", "vehicle": "Vehicle", "trailer": "Trailer", "dispatch": "Dispatch", "fuel": "Fuel fill",
@@ -68,6 +76,7 @@ TONES = {
     "Verified": "ok", "OK": "ok",
     "In workshop": "warn", "Idle": "warn", "DUE SOON": "warn", "Planned": "blue", "In transit": "blue",
     "Open": "blue", "Due soon": "warn", "In progress": "blue", "Waiting parts": "warn", "Done": "ok",
+    "PASS": "ok", "FAIL": "bad", "ISSUED_TO_DRIVER": "warn", "DISPATCH_SAFE": "ok",
     "Met": "ok", "Missed": "bad", "Urgent": "bad", "High": "warn", "ON HOLD": "bad", "EVAL OVERDUE": "bad",
     "EXPIRED": "bad", "EXPIRING SOON": "warn", "Valid": "ok", "Archived": "idle", "No expiry": "ok", "Not checked": "idle", "N/A": "idle",
     "Retired": "idle", "Offline": "bad", "Disabled": "idle", "No data": "idle",
@@ -330,6 +339,14 @@ CREATE TABLE IF NOT EXISTS compliance_documents (
   document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL, sha256_hash TEXT DEFAULT '',
   file_size_bytes INTEGER DEFAULT 0, capture_device TEXT DEFAULT 'PC', capture_mode TEXT DEFAULT 'FILE_UPLOAD',
   notes TEXT DEFAULT '', created_by TEXT DEFAULT '', created_at TEXT, archived_by TEXT DEFAULT '', archived_at TEXT);
+CREATE TABLE IF NOT EXISTS dispatch_verifications (
+  id INTEGER PRIMARY KEY, dispatch_id INTEGER NOT NULL REFERENCES dispatches(id) ON DELETE CASCADE,
+  run_no INTEGER NOT NULL DEFAULT 1, stage TEXT DEFAULT 'RELEASE', check_no INTEGER NOT NULL, check_name TEXT NOT NULL,
+  result TEXT NOT NULL, detail TEXT DEFAULT '', checked_by TEXT DEFAULT '', checked_at TEXT);
+CREATE TABLE IF NOT EXISTS pouch_custody (
+  id INTEGER PRIMARY KEY, trailer_id INTEGER NOT NULL REFERENCES trailers(id) ON DELETE CASCADE,
+  dispatch_id INTEGER REFERENCES dispatches(id) ON DELETE SET NULL, status TEXT NOT NULL, at TEXT NOT NULL,
+  by_user TEXT DEFAULT '', driver_id INTEGER REFERENCES drivers(id) ON DELETE SET NULL, notes TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS driver_assignments (
   id INTEGER PRIMARY KEY, vehicle_id INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
   driver_id INTEGER NOT NULL REFERENCES drivers(id) ON DELETE CASCADE, from_date TEXT NOT NULL, to_date TEXT,

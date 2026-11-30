@@ -1,6 +1,6 @@
 from datetime import date, datetime, timedelta
 
-from .config import CURRENCY, PRODUCT_LINES, TRAILER_STATUSES, TRAILER_TYPES, TRUCK_TYPES, VEHICLE_STATUSES, VEHICLE_TYPES
+from .config import CURRENCY, LICENCE_CLASSES, PRODUCT_LINES, TRAILER_STATUSES, TRAILER_TYPES, TRUCK_TYPES, VEHICLE_STATUSES, VEHICLE_TYPES
 from .ui.common import Fld
 
 def _exp(days: int) -> str:
@@ -42,7 +42,7 @@ VEHICLE_FIELDS = [
 ]
 DRIVER_FIELDS = [
     Fld("name", "Full name", required=True), Fld("licence_no", "Licence no."),
-    Fld("licence_class", "Licence class", "choice", ("Class 1", "Class 2", "Class 3", "Class 4"), editable=True),
+    Fld("licence_class", "Licence class", "choice", LICENCE_CLASSES, editable=True),
     Fld("licence_expiry", "Licence expiry", "date", default=_in_a_year),
     Fld("medical_expiry", "Medical / defensive driving expiry", "date", default=_in_a_year),
     Fld("phone", "Phone"), Fld("email", "Email (driver app sign-in)"),

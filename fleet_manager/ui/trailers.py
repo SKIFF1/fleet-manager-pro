@@ -12,8 +12,8 @@ from .common import RecordDialog, button, export_table_csv, fill_table, label, m
 from .responsive import FlowLayout, fit_to_screen
 from .vault import hold_text
 
-HEADERS = ["id", "Asset code", "Plate", "Type", "Capacity t", "Axles", "Coupled to", "Status", "Documents", "Depot",
-           "Chassis"]
+HEADERS = ["id", "Asset code", "Plate", "Type", "Capacity t", "Axles", "Coupled to", "Status", "Documents",
+           "Original pouch", "Depot", "Chassis"]
 
 
 class CoupleDialog(QDialog):
@@ -88,7 +88,8 @@ class TrailersTab(QWidget):
         bar.addWidget(button("Couple to horse...", self.couple))
         bar.addWidget(button("Uncouple", self.uncouple, "ghost"))
         bar.addWidget(more_button([
-            ("Edit trailer", self.edit), ("Coupling history", self.history), ("All coupling history", self.all_history),
+            ("Edit trailer", self.edit), ("Original pouch returned to safe", self.return_pouch),
+            ("Coupling history", self.history), ("All coupling history", self.all_history),
             None, ("Export CSV", lambda: export_table_csv(self, self.table, "trailers")),
             ("Delete trailer", self.delete)]))
         bar.addWidget(button("+  New trailer", self.add, "primary"))
@@ -105,7 +106,7 @@ class TrailersTab(QWidget):
         fill_table(self.table, HEADERS,
                    [[t["id"], t["asset_code"], t["plate"], t["trailer_type"], t["capacity_t"], t["axles"],
                      assets.unit_label(t["horse_code"], t["horse_plate"]) or "-", t["status"], hold_text(t["doc_hold"]),
-                     t["home_depot"] or "",
+                     t["pouch_status"] or "DISPATCH_SAFE", t["home_depot"] or "",
                      t["chassis_no"] or ""] for t in rows])
         self.table.setColumnHidden(0, True)
         self._filter()
@@ -183,6 +184,17 @@ class TrailersTab(QWidget):
         if t and t["current_vehicle_id"]:
             assets.uncouple(self.db, t["id"])
             self.on_change()
+
+    def return_pouch(self) -> None:
+        t = self._selected()
+        if not t:
+            return
+        if t["pouch_status"] != "ISSUED_TO_DRIVER":
+            QMessageBox.information(self, "Original pouch", f"The pouch of {t['asset_code']} is already in the safe.")
+            return
+        from ..verifier import return_pouch
+        return_pouch(self.db, t["id"], "returned to the dispatch safe")
+        self.on_change()
 
     def history(self) -> None:
         t = self._selected()

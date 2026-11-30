@@ -143,7 +143,8 @@ class Database:
             ("chassis_no", "TEXT DEFAULT ''"), ("doc_hold", "TEXT DEFAULT ''"),
         ),
         "drivers": (("email", "TEXT DEFAULT ''"), ("doc_hold", "TEXT DEFAULT ''")),
-        "trailers": (("doc_hold", "TEXT DEFAULT ''"),),
+        "trailers": (("doc_hold", "TEXT DEFAULT ''"), ("pouch_status", "TEXT DEFAULT 'DISPATCH_SAFE'"),
+                     ("pouch_dispatch_id", "INTEGER")),
         "dispatches": (("customer", "TEXT DEFAULT ''"), ("notes", "TEXT DEFAULT ''"), ("started_at", "TEXT"),
                        ("completed_at", "TEXT"), ("completed_by", "TEXT DEFAULT ''"), ("planned_km", "REAL"),
                        ("demand_type", "TEXT DEFAULT ''"), ("requested_by", "TEXT DEFAULT ''"),
@@ -151,7 +152,17 @@ class Database:
                        ("required_date", "TEXT"), ("loaded_t", "REAL"), ("loaded_at", "TEXT"),
                        ("loaded_by", "TEXT DEFAULT ''"),
                        ("trailer_id", "INTEGER REFERENCES trailers(id) ON DELETE SET NULL"),
-                       ("co_driver_id", "INTEGER REFERENCES drivers(id) ON DELETE SET NULL")),
+                       ("co_driver_id", "INTEGER REFERENCES drivers(id) ON DELETE SET NULL"),
+                       # plan (the dispatch form) and actual release (gate)
+                       ("route_name", "TEXT DEFAULT ''"), ("planned_fuel_l", "REAL"),
+                       ("planned_departure_at", "TEXT"), ("planned_arrival_at", "TEXT"),
+                       ("planned_turnaround_h", "REAL"),
+                       ("planned_vehicle_id", "INTEGER REFERENCES vehicles(id) ON DELETE SET NULL"),
+                       ("planned_trailer_id", "INTEGER REFERENCES trailers(id) ON DELETE SET NULL"),
+                       ("planned_driver_id", "INTEGER REFERENCES drivers(id) ON DELETE SET NULL"),
+                       ("planned_co_driver_id", "INTEGER REFERENCES drivers(id) ON DELETE SET NULL"),
+                       ("substitution_reason", "TEXT DEFAULT ''"), ("substitution_note", "TEXT DEFAULT ''"),
+                       ("released_at", "TEXT"), ("released_by", "TEXT DEFAULT ''"), ("gate_pass_no", "TEXT")),
         "fuel_logs": (("driver_id", "INTEGER REFERENCES drivers(id)"), ("source", "TEXT DEFAULT 'Office'"),
                       ("external_id", "TEXT")),
         "trip_sheets": (("source", "TEXT DEFAULT 'Office'"), ("external_id", "TEXT")),
@@ -303,7 +314,7 @@ COPY_ORDER = ("app_settings", "users", "tracking_providers", "drivers", "vehicle
               "fuel_logs", "service_logs", "gps_points", "tracking_devices", "vehicle_updates", "trip_sheets",
               "trip_activities", "driver_training", "dispatch_checks", "dispatch_handover", "documents",
               "mobile_imports", "driver_assignments", "work_orders", "trailer_couplings",
-              "compliance_documents")
+              "compliance_documents", "dispatch_verifications", "pouch_custody")
 
 
 def copy_database(src: Database, dst: Database, progress: Any = None) -> dict[str, int]:

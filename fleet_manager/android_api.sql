@@ -40,7 +40,7 @@ begin
                            'gps_points', 'vehicle_updates', 'trip_sheets', 'trip_activities', 'driver_training',
                            'dispatch_checks', 'dispatch_handover', 'documents', 'driver_assignments',
                            'work_orders', 'trailers', 'trailer_couplings',
-                           'compliance_documents'] loop
+                           'compliance_documents', 'dispatch_verifications', 'pouch_custody'] loop
     execute format('alter table fleet.%I enable row level security', t);
     execute format('drop policy if exists office_all on fleet.%I', t);
     execute format('create policy office_all on fleet.%I for all to authenticated '
@@ -289,12 +289,32 @@ begin
      or not exists (select 1 from fleet.dispatch_handover where dispatch_id = p_id and acknowledged = 1) then
     raise exception 'Complete the pre-dispatch checklist and get the driver''s countersign before starting the trip';
   end if;
-  update fleet.dispatches set status = 'In transit', started_at = p_at where id = p_id and status = 'Planned'
+  -- release record as on Windows: plan snapshot, gate pass number, who released it, trailer pouch issued
+  -- (the phone's own 6-check gate recheck comes with camera scanning; the PC runs it before release)
+  update fleet.dispatches set status = 'In transit', started_at = p_at,
+         planned_vehicle_id = coalesce(planned_vehicle_id, vehicle_id),
+         planned_trailer_id = case when planned_vehicle_id is null then trailer_id else planned_trailer_id end,
+         planned_driver_id = coalesce(planned_driver_id, driver_id),
+         planned_co_driver_id = case when planned_driver_id is null then co_driver_id else planned_co_driver_id end,
+         released_at = p_at, released_by = fleet.actor(),
+         gate_pass_no = coalesce(gate_pass_no, 'GP-' || to_char(p_at::date, 'YYMMDD') || '-' || lpad((
+           select count(*) + 1 from fleet.dispatches x
+            where x.gate_pass_no like 'GP-' || to_char(p_at::date, 'YYMMDD') || '-%')::text, 2, '0'))
+   where id = p_id and status = 'Planned'
   returning * into d;
   if d.id is null then raise exception 'Only a planned dispatch can be started'; end if;
+  if d.trailer_id is not null then
+    if exists (select 1 from fleet.trailers where id = d.trailer_id and pouch_status = 'ISSUED_TO_DRIVER'
+               and pouch_dispatch_id is distinct from d.id) then
+      raise exception 'The original document pouch of this trailer is still out on another trip: return it to the safe';
+    end if;
+    update fleet.trailers set pouch_status = 'ISSUED_TO_DRIVER', pouch_dispatch_id = d.id where id = d.trailer_id;
+    insert into fleet.pouch_custody (trailer_id, dispatch_id, status, at, by_user, driver_id)
+    values (d.trailer_id, d.id, 'ISSUED_TO_DRIVER', p_at, fleet.actor(), d.driver_id);
+  end if;
   insert into fleet.vehicle_updates (vehicle_id, ts, kind, message, author)
-  values (d.vehicle_id, p_at, 'Status', 'Trip ' || d.ref || ' started: ' || d.origin || ' to ' || d.destination,
-          fleet.actor());
+  values (d.vehicle_id, p_at, 'Status', 'Trip ' || d.ref || ' released (' || d.gate_pass_no || '): ' || d.origin
+          || ' to ' || d.destination, fleet.actor());
 end $$;
 
 create or replace function fleet.complete_trip(p_id integer, p_at text, p_start double precision,

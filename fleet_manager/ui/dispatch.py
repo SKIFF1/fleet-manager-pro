@@ -2,13 +2,13 @@ from datetime import datetime
 from html import escape
 from typing import Any, Callable
 
-from PySide6.QtCore import QDate, QDateTime, Qt
+from PySide6.QtCore import QDate, QDateTime, QTime, Qt
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdit, QDateTimeEdit, QDialog,
                                QDialogButtonBox, QDoubleSpinBox, QFormLayout, QFrame,
                                QHeaderView, QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .. import assets, planning, vault
+from .. import assets, planning, vault, verifier
 from ..config import CURRENCY, DEMAND_TYPES, PRODUCT_LINES, UNITS
 from ..database import Database, IntegrityError, Row, haversine_km
 from ..records import _dispatch_ref
@@ -317,6 +317,25 @@ class DispatchDialog(QDialog):
         req = QDate.fromString(d["required_date"] or "", "yyyy-MM-dd") if d else QDate()
         self.required.setDate(req if req.isValid() else self.required.minimumDate())
         self.requested_by.currentTextChanged.connect(self._requester_picked)
+        # plan: route, times, turnaround and fuel (compared with the actual trip in variance reports)
+        self.route = QLineEdit(d["route_name"] if d else "")
+        self.route.setPlaceholderText("e.g. Lubumbashi - Kasumbalesa - Ndola")
+        self.p_depart, self.p_arrive = QDateTimeEdit(), QDateTimeEdit()
+        for w, key in ((self.p_depart, "planned_departure_at"), (self.p_arrive, "planned_arrival_at")):
+            w.setCalendarPopup(True)
+            w.setDisplayFormat("yyyy-MM-dd HH:mm")
+            w.setMinimumDateTime(QDateTime(QDate(2000, 1, 1), QTime(0, 0)))
+            w.setSpecialValueText("Not set")
+            value = QDateTime.fromString((d[key] or "")[:16], "yyyy-MM-dd HH:mm") if d else QDateTime()
+            w.setDateTime(value if value.isValid() else w.minimumDateTime())
+        self.turnaround, self.p_fuel = _spin(1000, 1, " h"), _spin(1e5, 0, " L")
+        self.turnaround.setValue(float(d["planned_turnaround_h"] or 0) if d else 0)
+        self.p_fuel.setValue(float(d["planned_fuel_l"] or 0) if d else 0)
+        plan = ResponsiveGrid(min_item_width=200, max_columns=5, spacing=10)
+        for text, w in (("Route", self.route), ("Planned departure", self.p_depart), ("Planned arrival", self.p_arrive),
+                        ("Turnaround", self.turnaround), ("Planned fuel", self.p_fuel)):
+            plan.add(_field(text, w))
+        self.released = bool(d and d["released_at"])
         demand = ResponsiveGrid(min_item_width=230, max_columns=3, spacing=10)
         for text, w in (("Demand type", self.demand_type), ("Requested by", self.requested_by),
                         ("Contact", self.requester_contact), ("Order / PO ref", self.order_ref),
@@ -371,6 +390,7 @@ class DispatchDialog(QDialog):
         bl.setSpacing(12)
         bl.addWidget(_panel("Trip", grid, self.driver_hint))
         bl.addWidget(_panel("Demand (who asked for this load)", demand))
+        bl.addWidget(_panel("Plan (route, times, fuel)", plan))
         bl.addWidget(_panel("Delivery stops (customers)", self.stops, stop_bar))
         bl.addWidget(_panel("Load lines", self.lines, line_bar))
         bl.addWidget(_panel("Costing & notes", cost, label("Notes", "factLabel"), self.notes))
@@ -451,7 +471,18 @@ class DispatchDialog(QDialog):
                 "requester_contact": self.requester_contact.text().strip(), "order_ref": self.order_ref.text().strip(),
                 "required_date": (None if self.required.date() == self.required.minimumDate()
                                   else self.required.date().toString("yyyy-MM-dd")),
+                "route_name": self.route.text().strip(),
+                "planned_departure_at": self._when(self.p_depart), "planned_arrival_at": self._when(self.p_arrive),
+                "planned_turnaround_h": self.turnaround.value() or None, "planned_fuel_l": self.p_fuel.value() or None,
+                # until release the plan follows the form; at release the actual resources may differ
+                **({} if self.released else {
+                    "planned_vehicle_id": self.truck.currentData(), "planned_trailer_id": self.trailer.currentData(),
+                    "planned_driver_id": self.driver.currentData(), "planned_co_driver_id": self.co_driver.currentData()}),
                 "_lines": lines, "_stops": stops}
+
+    @staticmethod
+    def _when(w: QDateTimeEdit) -> str | None:
+        return None if w.dateTime() == w.minimumDateTime() else w.dateTime().toString("yyyy-MM-dd HH:mm:ss")
 
     def _save(self) -> None:
         v = self.values()
@@ -462,14 +493,9 @@ class DispatchDialog(QDialog):
             return
         blockers = vault.dispatch_blockers(self.db, v["vehicle_id"], v["trailer_id"], v["driver_id"], v["co_driver_id"])
         if blockers:
-            QMessageBox.warning(self, "Document hold", "This dispatch cannot use resources on hold:
-
-"
-                                + "
-".join(f"- {b}" for b in blockers)
-                                + "
-
-Renew the documents in Documents > Compliance vault, or choose others.")
+            QMessageBox.warning(self, "Document hold", "This dispatch cannot use resources on hold:\n\n"
+                                + "\n".join(f"- {b}" for b in blockers)
+                                + "\n\nRenew the documents in Documents > Compliance vault, or choose others.")
             return
         if v["co_driver_id"] and v["co_driver_id"] == v["driver_id"]:
             QMessageBox.warning(self, "Dispatch", "The co-driver must be a different person from the driver.")
@@ -880,7 +906,7 @@ class DispatchesTab(QWidget):
         bar.addWidget(self.count)
         bar.addSpacing(8)
         # trip buttons appear only when they apply to the selected dispatch
-        self.start_btn = button("▶  Start trip", self.start_trip)
+        self.start_btn = button("▶  Release (gate)", self.start_trip)
         self.complete_btn = button("✓  Complete trip", self.complete_trip)
         bar.addWidget(self.start_btn)
         bar.addWidget(self.complete_btn)
@@ -891,7 +917,7 @@ class DispatchesTab(QWidget):
                              "truck and driver papers, and what is missing"))
         bar.addWidget(more_button([
             ("Open dispatch form", self.edit), ("Pre-dispatch checklist", self._checklist),
-            ("Print dispatch note", self.print_note), None,
+            ("Print dispatch note", self.print_note), ("Gate pass (PDF)", self.print_gate_pass), None,
             ("Download plan template (Excel)...", self.plan_template),
             ("Import plan from Excel...", self.import_plan), None,
             ("Export CSV", lambda: export_table_csv(self, self.table, "dispatches")), ("Delete dispatch", self.delete)]))
@@ -1055,21 +1081,19 @@ class DispatchesTab(QWidget):
             print_preview(self, dispatch_note(self.db, did))
 
     def start_trip(self) -> None:
+        """Release at the gate: 1 actual resources (substitution reason), 2 the 6-check recheck, 3 the hard-stop
+        checklist and the driver's countersign, 4 actual loaded; then gate pass, trailer pouch issued, In transit."""
         d = self._current()
         if not d or d["status"] != "Planned":
             return
         from .pre_dispatch import ReleaseDialog, release_state
-        until = max(d["required_date"] or "", d["date"], datetime.now().strftime("%Y-%m-%d"))
-        blockers = vault.dispatch_blockers(self.db, d["vehicle_id"], d["trailer_id"], d["driver_id"],
-                                           d["co_driver_id"], until=until)
-        if blockers:
-            QMessageBox.warning(self, "Start trip", "The trip cannot start:
-
-" + "
-".join(f"- {b}" for b in blockers)
-                                + "
-
-Renew the documents in Documents > Compliance vault, or change the dispatch.")
+        from .release import ActualResourcesDialog, RecheckDialog, gate_pass
+        step1 = ActualResourcesDialog(self.db, d, self)
+        if step1.exec() != QDialog.DialogCode.Accepted:
+            return
+        actual = step1.actual()
+        if RecheckDialog(self.db, d, actual, self).exec() != QDialog.DialogCode.Accepted:
+            self.on_change()  # failed runs are recorded
             return
         if ReleaseDialog(self.db, d["id"], self).exec() != QDialog.DialogCode.Accepted:
             self.on_change()  # ticks and the countersign are kept for next time
@@ -1078,23 +1102,42 @@ Renew the documents in Documents > Compliance vault, or change the dispatch.")
             return
         loaded = None
         if self.db.one("SELECT 1 AS x FROM dispatch_lines WHERE dispatch_id=? LIMIT 1", (d["id"],)):
-            dlg = LoadedDialog(self.db, d, self)
+            dlg = LoadedDialog(self.db, {**d, **actual}, self)
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 self.on_change()
                 return
             loaded = dlg.values()
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            gate = verifier.release(self.db, d["id"], actual, step1.reason.currentText(), step1.note.text().strip(), now)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Release", str(exc))
+            return
         if loaded is not None:
             planning.record_loaded(self.db, d["id"], loaded, now)
         self.db.x("UPDATE dispatches SET status='In transit', started_at=? WHERE id=?", (now, d["id"]))
-        if d["trailer_id"]:  # the trailer that leaves is the one coupled; a different one is a recorded swap
+        if actual.get("trailer_id"):  # the trailer that leaves is the one coupled; a different one is a recorded swap
             try:
-                assets.couple(self.db, d["trailer_id"], d["vehicle_id"], dispatch_id=d["id"],
+                assets.couple(self.db, actual["trailer_id"], actual["vehicle_id"], dispatch_id=d["id"],
                               reason=f"Dispatch {d['ref']}", when=now)
             except ValueError as exc:
                 QMessageBox.warning(self, "Trailer", str(exc))
-        self.db.log_update(d["vehicle_id"], "Status", f"Trip {d['ref']} started: {d['origin']} to {d['destination']}")
+        self.db.log_update(actual["vehicle_id"], "Status", f"Trip {d['ref']} released ({gate}): {d['origin']} to "
+                                                           f"{d['destination']}")
         self.on_change()
+        if QMessageBox.question(self, "Released", f"{d['ref']} is in transit. Gate pass {gate}.\n\nOpen the gate pass "
+                                "to print?") == QMessageBox.StandardButton.Yes:
+            view_pdf(self, gate_pass(self.db, d["id"]), gate)
+
+    def print_gate_pass(self) -> None:
+        d = self._current()
+        if not d:
+            return
+        if not d["gate_pass_no"]:
+            QMessageBox.information(self, "Gate pass", "This dispatch has not been released yet.")
+            return
+        from .release import gate_pass
+        view_pdf(self, gate_pass(self.db, d["id"]), d["gate_pass_no"])
 
     def complete_trip(self) -> None:
         d = self._current()
