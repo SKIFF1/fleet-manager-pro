@@ -1,4 +1,5 @@
 """Document store: files kept inside the database so they travel with it (local file or server)."""
+import hashlib
 import mimetypes
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -82,10 +83,15 @@ def add_bytes(db: Database, data: bytes, filename: str, doc_type: str, entity_ty
     sync_record_expiry(db, doc_type, entity_type, entity_id, expiry_date)
     return db.x(
         """INSERT INTO documents (title, doc_type, entity_type, entity_id, filename, mime, size_bytes, expiry_date,
-                                  notes, uploaded_by, uploaded_at, source, external_id, content)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                  notes, uploaded_by, uploaded_at, source, external_id, content, sha256)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (title or Path(filename).stem, doc_type, entity_type, entity_id, filename, mime, len(data), expiry_date or None,
-         notes, uploaded_by or db.actor(), datetime.now().strftime("%Y-%m-%d %H:%M:%S"), source, external_id, data))
+         notes, uploaded_by or db.actor(), datetime.now().strftime("%Y-%m-%d %H:%M:%S"), source, external_id, data,
+         sha256(data)))
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def add_file(db: Database, path: str | Path, doc_type: str, entity_type: str = "general",
@@ -126,7 +132,9 @@ def owner_label(db: Database, entity_type: str, entity_id: int | None) -> str:
     if entity_id is None:
         return DOC_ENTITIES.get(entity_type, "Company")
     sql = {"driver": "SELECT name AS n FROM drivers WHERE id=?",
-           "vehicle": "SELECT reg AS n FROM vehicles WHERE id=?",
+           "vehicle": "SELECT CASE WHEN COALESCE(asset_code, '') = '' THEN reg ELSE asset_code || ' · ' || reg END AS n "
+                      "FROM vehicles WHERE id=?",
+           "trailer": "SELECT asset_code || ' · ' || plate AS n FROM trailers WHERE id=?",
            "dispatch": "SELECT ref AS n FROM dispatches WHERE id=?",
            "fuel": "SELECT v.reg || ' ' || f.date AS n FROM fuel_logs f JOIN vehicles v ON v.id=f.vehicle_id WHERE f.id=?",
            "trip": "SELECT v.reg || ' ' || t.date AS n FROM trip_sheets t JOIN vehicles v ON v.id=t.vehicle_id WHERE t.id=?",

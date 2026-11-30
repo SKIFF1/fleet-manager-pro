@@ -237,6 +237,52 @@ def r_couplings(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
     return out
 
 
+def _vault_rows(a: Analytics, owner_types: tuple[str, ...], status: str | None) -> list[Row]:
+    from .vault import OWNERS, records
+    out = []
+    for r in records(a.db, status):
+        if r["owner_type"] not in owner_types:
+            continue
+        state = {"EXPIRING_SOON": "EXPIRING SOON", "EXPIRED": "EXPIRED", "VALID": "Valid", "NO_EXPIRY": "No expiry",
+                 "EXPIRED_ARCHIVED": "Archived"}.get(r["state"], r["state"])
+        out.append({"Owner type": OWNERS[r["owner_type"]][1], "Owner": r["owner"], "Document": r["label"],
+                    "Code": r["doc_code"], "Number": r["document_number"], "Issued": r["issue_date"] or "",
+                    "Expires": r["expiry_date"] or "", "Days left": r["days_left"], "State": state,
+                    "Version": r["version"], "Capture": f"{r['capture_device']} {r['capture_mode']}",
+                    "Added by": r["created_by"] or "", "Added": (r["created_at"] or "")[:16],
+                    "Archived": (r["archived_at"] or "")[:16], "Archived by": r["archived_by"] or "",
+                    "SHA-256": r["sha256_hash"] or ""})
+    return sorted(out, key=lambda r: (r["Days left"] is None, r["Days left"] or 0))
+
+
+def r_asset_docs(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """Active truck / horse and trailer documents with days left (whole fleet)."""
+    return _vault_rows(a, ("vehicle", "trailer"), "ACTIVE")
+
+
+def r_driver_docs(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    return _vault_rows(a, ("driver",), "ACTIVE")
+
+
+def r_archive(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """Every superseded version (EXPIRED_ARCHIVED), with who archived it."""
+    return _vault_rows(a, ("vehicle", "trailer", "driver"), "EXPIRED_ARCHIVED")
+
+
+def r_holds(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """Owners on DOCUMENT_HOLD / EVALUATION_OVERDUE now, and missing required documents."""
+    from .vault import OWNERS, missing, owner_name, owners
+    out = []
+    for t in OWNERS:
+        for o in owners(a.db, t):
+            gaps = missing(a.db, t, o["id"])
+            if o["doc_hold"] or gaps:
+                out.append({"Owner type": OWNERS[t][1], "Owner": owner_name(a.db, t, o["id"]),
+                            "Hold": "ON HOLD" if o["doc_hold"] else "OK", "Reason": o["doc_hold"] or "",
+                            "Missing required documents": ", ".join(gaps)})
+    return out
+
+
 def r_my_kpis(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
     """The KPIs the signed-in user picked (Dashboard > Choose KPIs), against the previous period. Fleet-wide."""
     from .kpis import scorecard
@@ -270,4 +316,8 @@ REPORTS: dict[str, ReportFn] = {
     "Workshop work orders": r_work_orders,
     "Workshop targets scorecard": r_workshop_targets,
     "Service & document reminders": r_reminders,
+    "Truck & trailer documents (vault)": r_asset_docs,
+    "Driver compliance documents (vault)": r_driver_docs,
+    "Expired document archive": r_archive,
+    "Document holds and missing documents": r_holds,
 }

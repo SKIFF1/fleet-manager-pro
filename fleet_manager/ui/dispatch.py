@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdi
                                QHeaderView, QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .. import assets, planning
+from .. import assets, planning, vault
 from ..config import CURRENCY, DEMAND_TYPES, PRODUCT_LINES, UNITS
 from ..database import Database, IntegrityError, Row, haversine_km
 from ..records import _dispatch_ref
@@ -459,6 +459,17 @@ class DispatchDialog(QDialog):
                                    ("at least one load line", v["_lines"])) if not ok]
         if missing:
             QMessageBox.warning(self, "Dispatch", "Please complete: " + ", ".join(missing))
+            return
+        blockers = vault.dispatch_blockers(self.db, v["vehicle_id"], v["trailer_id"], v["driver_id"], v["co_driver_id"])
+        if blockers:
+            QMessageBox.warning(self, "Document hold", "This dispatch cannot use resources on hold:
+
+"
+                                + "
+".join(f"- {b}" for b in blockers)
+                                + "
+
+Renew the documents in Documents > Compliance vault, or choose others.")
             return
         if v["co_driver_id"] and v["co_driver_id"] == v["driver_id"]:
             QMessageBox.warning(self, "Dispatch", "The co-driver must be a different person from the driver.")
@@ -1048,6 +1059,18 @@ class DispatchesTab(QWidget):
         if not d or d["status"] != "Planned":
             return
         from .pre_dispatch import ReleaseDialog, release_state
+        until = max(d["required_date"] or "", d["date"], datetime.now().strftime("%Y-%m-%d"))
+        blockers = vault.dispatch_blockers(self.db, d["vehicle_id"], d["trailer_id"], d["driver_id"],
+                                           d["co_driver_id"], until=until)
+        if blockers:
+            QMessageBox.warning(self, "Start trip", "The trip cannot start:
+
+" + "
+".join(f"- {b}" for b in blockers)
+                                + "
+
+Renew the documents in Documents > Compliance vault, or change the dispatch.")
+            return
         if ReleaseDialog(self.db, d["id"], self).exec() != QDialog.DialogCode.Accepted:
             self.on_change()  # ticks and the countersign are kept for next time
             return

@@ -46,7 +46,7 @@ UNITS = ("t", "kg", "L", "m\u00b3", "pallets", "cartons", "crates", "bags", "bun
 DOC_TYPES = ("Driver licence", "ID / passport", "Medical certificate", "Training certificate", "Credentials / permit",
              "Vehicle licence", "Insurance", "Certificate of fitness", "Fuel receipt (POP)", "Delivery note / POD",
              "Waybill / invoice", "Pre-dispatch checklist", "Trip sheet", "Receipt", "Incident report", "Other")
-DOC_ENTITIES = {"driver": "Driver", "vehicle": "Vehicle", "dispatch": "Dispatch", "fuel": "Fuel fill",
+DOC_ENTITIES = {"driver": "Driver", "vehicle": "Vehicle", "trailer": "Trailer", "dispatch": "Dispatch", "fuel": "Fuel fill",
                 "trip": "Trip sheet", "general": "Company"}
 MAX_UPLOAD_MB = 15
 UPDATE_KINDS = ("Note", "Status", "Service", "Fuel", "Incident", "Inspection", "Tracking", "Settings")
@@ -68,7 +68,8 @@ TONES = {
     "Verified": "ok", "OK": "ok",
     "In workshop": "warn", "Idle": "warn", "DUE SOON": "warn", "Planned": "blue", "In transit": "blue",
     "Open": "blue", "Due soon": "warn", "In progress": "blue", "Waiting parts": "warn", "Done": "ok",
-    "Met": "ok", "Missed": "bad", "Urgent": "bad", "High": "warn", "Not checked": "idle", "N/A": "idle",
+    "Met": "ok", "Missed": "bad", "Urgent": "bad", "High": "warn", "ON HOLD": "bad", "EVAL OVERDUE": "bad",
+    "EXPIRED": "bad", "EXPIRING SOON": "warn", "Valid": "ok", "Archived": "idle", "No expiry": "ok", "Not checked": "idle", "N/A": "idle",
     "Retired": "idle", "Offline": "bad", "Disabled": "idle", "No data": "idle",
     "OVERDUE": "bad", "Fail": "bad", "Cancelled": "idle", "Suspended": "bad", "Left": "idle",
     "Expired": "bad", "CHECK": "bad", "Good": "ok", "Watch": "warn", "Poor": "bad", "Delivered": "ok",
@@ -322,6 +323,13 @@ CREATE TABLE IF NOT EXISTS trailer_couplings (
   vehicle_id INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE, coupled_at TEXT NOT NULL,
   uncoupled_at TEXT, dispatch_id INTEGER REFERENCES dispatches(id) ON DELETE SET NULL, reason TEXT DEFAULT '',
   coupled_by TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS compliance_documents (
+  id INTEGER PRIMARY KEY, owner_type TEXT NOT NULL, owner_id INTEGER NOT NULL, doc_code TEXT NOT NULL,
+  document_number TEXT DEFAULT '', issue_date TEXT, expiry_date TEXT, status TEXT DEFAULT 'ACTIVE',
+  version INTEGER DEFAULT 1, previous_id INTEGER REFERENCES compliance_documents(id) ON DELETE SET NULL,
+  document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL, sha256_hash TEXT DEFAULT '',
+  file_size_bytes INTEGER DEFAULT 0, capture_device TEXT DEFAULT 'PC', capture_mode TEXT DEFAULT 'FILE_UPLOAD',
+  notes TEXT DEFAULT '', created_by TEXT DEFAULT '', created_at TEXT, archived_by TEXT DEFAULT '', archived_at TEXT);
 CREATE TABLE IF NOT EXISTS driver_assignments (
   id INTEGER PRIMARY KEY, vehicle_id INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
   driver_id INTEGER NOT NULL REFERENCES drivers(id) ON DELETE CASCADE, from_date TEXT NOT NULL, to_date TEXT,
@@ -341,4 +349,5 @@ CREATE INDEX IF NOT EXISTS idx_updates ON vehicle_updates(vehicle_id, ts);
 CREATE INDEX IF NOT EXISTS idx_docs ON documents(entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS idx_lines ON dispatch_lines(dispatch_id);
 CREATE INDEX IF NOT EXISTS idx_stops ON dispatch_stops(dispatch_id);
+CREATE INDEX IF NOT EXISTS idx_vault_owner ON compliance_documents(owner_type, owner_id, doc_code, status);
 """

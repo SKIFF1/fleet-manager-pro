@@ -39,7 +39,8 @@ begin
                            'fuel_logs', 'service_logs',
                            'gps_points', 'vehicle_updates', 'trip_sheets', 'trip_activities', 'driver_training',
                            'dispatch_checks', 'dispatch_handover', 'documents', 'driver_assignments',
-                           'work_orders', 'trailers', 'trailer_couplings'] loop
+                           'work_orders', 'trailers', 'trailer_couplings',
+                           'compliance_documents'] loop
     execute format('alter table fleet.%I enable row level security', t);
     execute format('drop policy if exists office_all on fleet.%I', t);
     execute format('create policy office_all on fleet.%I for all to authenticated '
@@ -72,6 +73,12 @@ begin
        or exists (select 1 from fleet.dispatch_checks where dispatch_id = new.id and status in ('Fail', 'Not checked'))
        or not exists (select 1 from fleet.dispatch_handover where dispatch_id = new.id and acknowledged = 1) then
       raise exception 'Complete the pre-dispatch checklist and get the driver''s countersign before starting the trip'
+        using errcode = 'check_violation';
+    end if;
+    -- compliance vault: nothing on DOCUMENT_HOLD / EVALUATION_OVERDUE leaves the yard
+    if fleet.hold_reason(new.vehicle_id, new.trailer_id, new.driver_id, new.co_driver_id) <> '' then
+      raise exception 'On document hold: %', fleet.hold_reason(new.vehicle_id, new.trailer_id, new.driver_id,
+                                                                  new.co_driver_id)
         using errcode = 'check_violation';
     end if;
   end if;
@@ -138,6 +145,18 @@ create or replace function fleet.company_name() returns text language sql stable
   select case when fleet.is_office() then (select value from fleet.app_settings where key = 'company_name') end
 $$;
 
+-- the document hold (compliance vault) of the resources on a dispatch; '' when none is on hold
+create or replace function fleet.hold_reason(p_vehicle integer, p_trailer integer, p_driver integer,
+                                             p_co_driver integer) returns text language sql stable as $$
+  select coalesce(string_agg(x, '; '), '') from (
+    select 'Truck ' || coalesce(nullif(asset_code, ''), reg) || ': ' || doc_hold as x from fleet.vehicles
+     where id = p_vehicle and coalesce(doc_hold, '') <> ''
+    union all select 'Trailer ' || asset_code || ': ' || doc_hold from fleet.trailers
+     where id = p_trailer and coalesce(doc_hold, '') <> ''
+    union all select 'Driver ' || name || ': ' || doc_hold from fleet.drivers
+     where id in (p_driver, p_co_driver) and coalesce(doc_hold, '') <> '') h
+$$;
+
 create or replace function fleet.save_dispatch(p jsonb) returns integer language plpgsql as $$
 declare
   v_id integer := nullif(p ->> 'id', '')::integer;
@@ -152,6 +171,12 @@ begin
   end if;
   if jsonb_array_length(v_lines) = 0 then
     raise exception 'A dispatch needs at least one load line';
+  end if;
+  if fleet.hold_reason((p ->> 'vehicle_id')::integer, nullif(p ->> 'trailer_id', '')::integer,
+                       (p ->> 'driver_id')::integer, nullif(p ->> 'co_driver_id', '')::integer) <> '' then
+    raise exception 'On document hold: %. Renew the documents in the compliance vault or choose others.',
+      fleet.hold_reason((p ->> 'vehicle_id')::integer, nullif(p ->> 'trailer_id', '')::integer,
+                        (p ->> 'driver_id')::integer, nullif(p ->> 'co_driver_id', '')::integer);
   end if;
   if exists (select 1 from jsonb_array_elements(v_lines) l where coalesce(l ->> 'product', '') = '') then
     raise exception 'Every load line needs a product';
@@ -433,7 +458,8 @@ grant execute on function fleet.is_office(), fleet.actor(), fleet.company_name()
   fleet.set_check(integer, text, text, text, text), fleet.tick_all(integer, text, text),
   fleet.countersign(integer, boolean, text), fleet.add_document(jsonb),
   fleet.add_fuel(jsonb), fleet.document_content(integer), fleet.dashboard(text),
-  fleet.record_loaded(integer, jsonb, text), fleet.set_regular_driver(integer, integer) to authenticated;
+  fleet.record_loaded(integer, jsonb, text), fleet.set_regular_driver(integer, integer),
+  fleet.hold_reason(integer, integer, integer, integer) to authenticated;
 revoke execute on all functions in schema fleet from anon;
 
 -- Storage: office accounts may upload and read anything in the private bucket

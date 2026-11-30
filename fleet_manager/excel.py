@@ -21,6 +21,7 @@ THIN = Border(bottom=Side(style="thin", color="B8C4CF"))
 TONES = {"Good": "15803D", "Delivered": "15803D", "Watch": "B45309", "DUE SOON": "B45309", "Partial": "B45309",
          "Poor": "B91C1C", "OVERDUE": "B91C1C", "Failed": "B91C1C", "CHECK": "B91C1C",
          "Better": "15803D", "Met": "15803D", "Worse": "B91C1C", "Missed": "B91C1C", "SHORT": "B45309",
+         "EXPIRED": "B91C1C", "ON HOLD": "B91C1C", "EXPIRING SOON": "B45309", "Valid": "15803D",
          "OVER": "B45309"}
 MONEY_WORDS = ("revenue", "cost", "margin", "expenses", "maintenance", "tolls", "toll", "other", "fuel (est)",
                "maint", "price", "cost/km", "cost/tonne", "revenue/km")
@@ -34,6 +35,9 @@ TAB_NAMES = {
     "Demand by requester (where loads come from)": "Demand by requester",
     "KPI scorecard (my KPIs)": "My KPIs",
     "Trailer coupling history (swaps)": "Trailer couplings",
+    "Truck & trailer documents (vault)": "Truck & Trailer Docs",
+    "Driver compliance documents (vault)": "Driver Compliance",
+    "Document holds and missing documents": "Document holds",
 }
 
 

@@ -13,6 +13,7 @@ from ..config import (ASSET_PREFIX, DEFAULT_SPEED_LIMIT, DOC_WARN_DAYS, TRUCK_TY
 from ..database import Database, IntegrityError, Row, money, parse_date
 from ..records import VEHICLE_FIELDS
 from .responsive import AdaptiveSplitter, FlowLayout, ResponsiveGrid
+from .vault import hold_text
 from .common import (Fld, RecordDialog, StatCard, button, chip, export_table_csv, fill_table, label, make_table)
 from .documents import DocumentsPanel
 from .gps import TrackView
@@ -20,7 +21,7 @@ from .integrations import TrackingService
 
 TRACK_STATES = ("Online", "Idle", "Offline", "No data", "Disabled")
 LIST_HEADERS = ["id", "Asset code", "Plate", "Make / model", "Type", "Status", "Tracking", "Last seen",
-                "Odometer km", "Service", "Next service", "Depot", "Regular driver", "Trailer"]
+                "Odometer km", "Service", "Next service", "Depot", "Regular driver", "Trailer", "Documents"]
 STATUS_COL, TRACKING_COL = LIST_HEADERS.index("Status"), LIST_HEADERS.index("Tracking")
 
 
@@ -309,7 +310,8 @@ class VehiclesTab(QWidget):
             rows.append([v["id"], v["asset_code"] or "", v["reg"], v["model"],
                          TRUCK_TYPE_LABELS.get(v["truck_type"], v["truck_type"] or ""), v["status"], t["status"],
                          t["age"] or "-", v["odometer"], svc_level, svc_text, v["home_depot"] or "",
-                         v["regular_driver"] or "-", v["trailer"] or ("-" if v["truck_type"] == "Tractor_Horse" else "")])
+                         v["regular_driver"] or "-", v["trailer"] or ("-" if v["truck_type"] == "Tractor_Horse" else ""),
+                         hold_text(v["doc_hold"])])
         self.table.blockSignals(True)  # keep the current selection while the table is rebuilt
         fill_table(self.table, LIST_HEADERS, rows)
         self.table.setColumnHidden(0, True)

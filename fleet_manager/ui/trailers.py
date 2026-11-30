@@ -10,8 +10,10 @@ from ..database import Database, IntegrityError, Row
 from ..records import TRAILER_FIELDS
 from .common import RecordDialog, button, export_table_csv, fill_table, label, make_table, more_button
 from .responsive import FlowLayout, fit_to_screen
+from .vault import hold_text
 
-HEADERS = ["id", "Asset code", "Plate", "Type", "Capacity t", "Axles", "Coupled to", "Status", "Depot", "Chassis"]
+HEADERS = ["id", "Asset code", "Plate", "Type", "Capacity t", "Axles", "Coupled to", "Status", "Documents", "Depot",
+           "Chassis"]
 
 
 class CoupleDialog(QDialog):
@@ -102,7 +104,8 @@ class TrailersTab(QWidget):
                             LEFT JOIN vehicles v ON v.id = t.current_vehicle_id ORDER BY t.asset_code""")
         fill_table(self.table, HEADERS,
                    [[t["id"], t["asset_code"], t["plate"], t["trailer_type"], t["capacity_t"], t["axles"],
-                     assets.unit_label(t["horse_code"], t["horse_plate"]) or "-", t["status"], t["home_depot"] or "",
+                     assets.unit_label(t["horse_code"], t["horse_plate"]) or "-", t["status"], hold_text(t["doc_hold"]),
+                     t["home_depot"] or "",
                      t["chassis_no"] or ""] for t in rows])
         self.table.setColumnHidden(0, True)
         self._filter()

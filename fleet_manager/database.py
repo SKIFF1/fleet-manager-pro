@@ -140,9 +140,10 @@ class Database:
             ("provider_id", "INTEGER REFERENCES tracking_providers(id) ON DELETE SET NULL"),
             ("assigned_driver_id", "INTEGER REFERENCES drivers(id) ON DELETE SET NULL"),
             ("asset_code", "TEXT DEFAULT ''"), ("truck_type", "TEXT DEFAULT 'Rigid_Truck'"),
-            ("chassis_no", "TEXT DEFAULT ''"),
+            ("chassis_no", "TEXT DEFAULT ''"), ("doc_hold", "TEXT DEFAULT ''"),
         ),
-        "drivers": (("email", "TEXT DEFAULT ''"),),
+        "drivers": (("email", "TEXT DEFAULT ''"), ("doc_hold", "TEXT DEFAULT ''")),
+        "trailers": (("doc_hold", "TEXT DEFAULT ''"),),
         "dispatches": (("customer", "TEXT DEFAULT ''"), ("notes", "TEXT DEFAULT ''"), ("started_at", "TEXT"),
                        ("completed_at", "TEXT"), ("completed_by", "TEXT DEFAULT ''"), ("planned_km", "REAL"),
                        ("demand_type", "TEXT DEFAULT ''"), ("requested_by", "TEXT DEFAULT ''"),
@@ -155,7 +156,7 @@ class Database:
                       ("external_id", "TEXT")),
         "trip_sheets": (("source", "TEXT DEFAULT 'Office'"), ("external_id", "TEXT")),
         "gps_points": (("source", "TEXT DEFAULT ''"),),
-        "documents": (("storage_path", "TEXT"),),
+        "documents": (("storage_path", "TEXT"), ("sha256", "TEXT DEFAULT ''")),
         "dispatch_lines": (("stop_no", "INTEGER DEFAULT 1"), ("delivered_qty", "REAL"), ("loaded_qty", "REAL"),
                            ("loaded_weight_t", "REAL")),
         "dispatch_checks": (("category", "TEXT NOT NULL DEFAULT 'Operational'"),),
@@ -301,7 +302,8 @@ COPY_ORDER = ("app_settings", "users", "tracking_providers", "drivers", "vehicle
               "dispatch_lines", "dispatch_stops",
               "fuel_logs", "service_logs", "gps_points", "tracking_devices", "vehicle_updates", "trip_sheets",
               "trip_activities", "driver_training", "dispatch_checks", "dispatch_handover", "documents",
-              "mobile_imports", "driver_assignments", "work_orders", "trailer_couplings")
+              "mobile_imports", "driver_assignments", "work_orders", "trailer_couplings",
+              "compliance_documents")
 
 
 def copy_database(src: Database, dst: Database, progress: Any = None) -> dict[str, int]:

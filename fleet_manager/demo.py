@@ -119,6 +119,7 @@ def _seed(db: Database) -> None:
     _planning(db, rnd, vids, dids, customers)
     _workshop(db, vids)
     _assets(db, vids, dids)
+    _vault(db, rnd)
     for i, n in enumerate(["tendai", "farai", "blessing", "tatenda"]):
         db.x("UPDATE drivers SET email=? WHERE id=?", (f"{n}@drivers.example.com", dids[i]))
     fills = db.q("SELECT f.id, f.date, f.litres, f.cost, f.station, v.reg FROM fuel_logs f "
@@ -213,6 +214,59 @@ def _assets(db: Database, vids: list[int], dids: list[int]) -> None:
     # long trips get a co-driver (the next driver in the list)
     for d in db.q("SELECT id, driver_id FROM dispatches WHERE distance_km >= 800"):
         db.x("UPDATE dispatches SET co_driver_id=? WHERE id=?", (dids[(dids.index(d["driver_id"]) + 1) % len(dids)], d["id"]))
+
+
+def _scan_pdf(title: str, number: str) -> bytes:
+    """A small one-page PDF standing in for a scanned document."""
+    text = f"{title} {number}".replace("(", "").replace(")", "")
+    stream = f"BT /F1 18 Tf 60 760 Td ({text}) Tj ET".encode()
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R "
+            b"/Resources << /Font << /F1 5 0 R >> >> >>",
+            b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, offsets = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, start=1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + o + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    out += f"trailer << /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return out
+
+
+def _vault(db: Database, rnd: random.Random) -> None:
+    """Every truck, trailer and driver gets its DRC documents: mostly valid, some expiring soon, a few expired
+    (holds), and one renewal so the archive is not empty."""
+    from . import vault
+    today = date.today()
+    special = {("trailer", "TRL-003", "TRAILER_INSURANCE"): -4,          # tanker insurance lapsed: trailer on hold
+               ("vehicle", "RGD-002", "CONTROLE_TECHNIQUE"): 12,         # due soon
+               ("driver", "Blessing Dube", "SIX_MONTH_REEVALUATION_CERT"): 9,
+               ("driver", "Tatenda Sibanda", "MEDICAL_FITNESS_CERT"): 25}
+    owners = [("vehicle", v["id"], v["asset_code"]) for v in db.q("SELECT id, asset_code FROM vehicles")] +              [("trailer", t["id"], t["asset_code"]) for t in db.q("SELECT id, asset_code FROM trailers")] +              [("driver", d["id"], d["name"]) for d in db.q("SELECT id, name FROM drivers")]
+    for kind, oid, key in owners:
+        for dt in vault.types_for(kind):
+            if not dt.required and rnd.random() < 0.5:
+                continue
+            days = special.get((kind, key, dt.code), rnd.randint(45, 400))
+            number = f"{dt.code[:3]}-{rnd.randint(100000, 999999)}"
+            issued = (today - timedelta(days=rnd.randint(30, 300))).isoformat()
+            expiry = (today + timedelta(days=days)).isoformat() if dt.expires else None
+            vault.add_version(db, kind, oid, dt.code, document_number=number, expiry_date=expiry, issue_date=issued,
+                              data=_scan_pdf(dt.label, number), filename=f"{dt.code.lower()}_{key}.pdf".replace(" ", "_"),
+                              capture_mode=rnd.choice(("SCAN", "FILE_UPLOAD")),
+                              when=f"{issued} 09:00:00")
+    # one renewal: the horse's insurance was renewed, the old policy is in the archive
+    horse = db.one("SELECT id FROM vehicles WHERE truck_type='Tractor_Horse' LIMIT 1")
+    if horse:
+        number = f"SON-{rnd.randint(100000, 999999)}"
+        vault.add_version(db, "vehicle", horse["id"], "INSURANCE_SONAS", document_number=number,
+                          expiry_date=(today + timedelta(days=365)).isoformat(), issue_date=today.isoformat(),
+                          data=_scan_pdf("Insurance SONAS", number), filename="insurance_renewal.pdf",
+                          capture_device="MOBILE", capture_mode="SCAN")
+    vault.check_expiries(db)
 
 
 def _receipt_pdf(f: dict) -> bytes:
