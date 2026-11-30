@@ -166,7 +166,7 @@ class RecheckDialog(QDialog):
         self.ok = self.box.button(QDialogButtonBox.StandardButton.Ok)
         self.ok.setText("Next: hard-stop checklist")
         self.ok.setProperty("variant", "primary")
-        self.ok.setEnabled(False)
+        self.ok.setVisible(False)  # shown only when all 6 checks pass
         self.box.accepted.connect(self.accept)
         self.box.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
@@ -179,7 +179,7 @@ class RecheckDialog(QDialog):
         it, text = self.items[row], self.inputs[row].text()
         ok = bool(text) and bool(it["expected"]) and verifier.serial_matches(text, it["expected"], self.mode)
         self.docs.item(row, 3).setText("" if not text else "match" if ok else "MISMATCH")
-        self.ok.setEnabled(False)  # anything typed after a run needs a new run
+        self.ok.setVisible(False)  # anything typed after a run needs a new run
 
     def _attach(self) -> None:
         from .documents import upload
@@ -197,7 +197,7 @@ class RecheckDialog(QDialog):
             item.setForeground(Qt.GlobalColor.green if item.text() == "PASS" else Qt.GlobalColor.red)
         self.results.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.passed = all(r["result"] == "PASS" for r in res)
-        self.ok.setEnabled(self.passed)
+        self.ok.setVisible(self.passed)
         if not self.passed:
             QMessageBox.warning(self, "Gate recheck", "Release blocked: "
                                 + ", ".join(f"check {r['check_no']} ({r['check_name']})" for r in res if r["result"] == "FAIL")
