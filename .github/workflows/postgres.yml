@@ -1,0 +1,66 @@
+# Upgrade check on PostgreSQL: a database made by the last release (2.7.0, with demo data) is opened by this
+# version, exactly as the first PC to update upgrades the live Supabase database; then every new feature runs on
+# it, the Supabase layer (Enable Android access) is installed, and its rules are tested as a phone user.
+name: PostgreSQL upgrade check
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_tag:
+        description: "Release whose database is upgraded"
+        default: "v2.7.0"
+  push:
+    branches: [main]
+    paths: ["fleet_manager/**", "supabase/**", "tests/pg_upgrade_check.py", ".github/workflows/postgres.yml"]
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DSN: "host=localhost port=5432 dbname=postgres user=postgres password=postgres"
+      PGPASSWORD: postgres
+      QT_QPA_PLATFORM: offscreen
+      PYTHONPATH: "."   # each step imports the code of its own checkout (old or new)
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: new }
+      - uses: actions/checkout@v4
+        with: { path: old, ref: "${{ inputs.from_tag || 'v2.7.0' }}" }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+      - run: pip install -r new/requirements.txt
+      - name: Supabase pieces the app relies on (stubs)
+        run: |
+          psql -h localhost -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+          create role anon nologin; create role authenticated nologin; create role service_role nologin;
+          create extension if not exists pgcrypto;
+          create schema auth;
+          create table auth.users (id uuid primary key default gen_random_uuid(), email text,
+            raw_app_meta_data jsonb default '{}', raw_user_meta_data jsonb default '{}',
+            created_at timestamptz default now(), last_sign_in_at timestamptz);
+          create function auth.jwt() returns jsonb language sql stable as
+            $$ select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;
+          create function auth.uid() returns uuid language sql stable as
+            $$ select nullif(auth.jwt() ->> 'sub', '')::uuid $$;
+          grant usage on schema auth to anon, authenticated;
+          grant execute on all functions in schema auth to anon, authenticated;
+          create schema storage;
+          create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint);
+          create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text, name text);
+          create function storage.foldername(name text) returns text[] language sql immutable as
+            $$ select string_to_array(name, '/') $$;
+          SQL
+      - name: Database made by ${{ inputs.from_tag || 'v2.7.0' }} (demo data)
+        working-directory: old
+        run: python ../new/tests/pg_upgrade_check.py old "$DSN"
+      - name: Upgrade with this version and use everything
+        working-directory: new
+        run: python tests/pg_upgrade_check.py new "$DSN"

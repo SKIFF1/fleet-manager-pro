@@ -1,0 +1,182 @@
+"""Upgrade check on PostgreSQL (run by .github/workflows/postgres.yml, not by pytest).
+
+    python tests/pg_upgrade_check.py old <dsn>   with the 2.7.0 code: create schema "fleet" and load demo data
+    python tests/pg_upgrade_check.py new <dsn>   with this code: open (= upgrade) that database, then use every
+                                                 new feature on it, install the Supabase layer and test its rules
+                                                 as an office phone user; also a fresh install in schema "fresh"
+
+The server needs the Supabase pieces the app relies on (auth schema, anon / authenticated roles); the workflow
+creates stubs for them. Any failure exits non-zero with the reason.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import traceback
+from datetime import date, timedelta
+
+STEPS: list[str] = []
+
+
+def step(name: str) -> None:
+    STEPS.append(name)
+    print(f"--- {name}", flush=True)
+
+
+def old(dsn: str) -> None:
+    from fleet_manager.database import Database
+    from fleet_manager.demo import seed_demo
+    db = Database(dsn=dsn, schema="fleet")
+    db.user = {"id": 1, "username": "admin", "full_name": "Admin", "role": "Admin"}
+    seed_demo(db)
+    print("2.7.0 demo loaded:", db.one("SELECT COUNT(*) AS n FROM dispatches")["n"], "dispatches")
+
+
+def new(dsn: str) -> None:
+    from fleet_manager import android_access, assets, documents, kpis, plan_import, planning, vault, verifier, workshop
+    from fleet_manager.analytics import Analytics
+    from fleet_manager.database import Database
+    from fleet_manager.report_data import REPORTS
+
+    step("open the 2.7.0 database with 2.8.0 (schema upgrade)")
+    db = Database(dsn=dsn, schema="fleet")
+    db.user = {"id": 1, "username": "admin", "full_name": "Admin", "role": "Admin"}
+    for table, cols in (("vehicles", {"asset_code", "truck_type", "doc_hold", "assigned_driver_id"}),
+                        ("dispatches", {"trailer_id", "co_driver_id", "demand_type", "loaded_t", "gate_pass_no",
+                                        "planned_vehicle_id", "released_at"}),
+                        ("trailers", {"pouch_status"}), ("documents", {"sha256"}),
+                        ("compliance_documents", {"status", "sha256_hash"}), ("work_orders", {"ref"}),
+                        ("dispatch_verifications", {"result"}), ("pouch_custody", {"status"})):
+        missing = cols - db.columns(table)
+        assert not missing, f"{table} lacks {missing}"
+    codes = [r["asset_code"] for r in db.q("SELECT asset_code FROM vehicles")]
+    assert codes and all(codes) and len(set(codes)) == len(codes), f"asset codes not backfilled: {codes}"
+    db.con.close()
+    db = Database(dsn=dsn, schema="fleet")  # second start: upgrade must be repeatable
+    db.user = {"id": 1, "username": "admin", "full_name": "Admin", "role": "Admin"}
+
+    step("every report, KPIs, vault check, workshop KPIs")
+    a = Analytics(db)
+    s, e = (date.today() - timedelta(days=60)).isoformat(), date.today().isoformat()
+    for name, fn in REPORTS.items():
+        fn(a, s, e, None)
+    assert set(kpis.compute(db, a, s, e)) == set(kpis.BY_KEY)
+    vault.check_expiries(db)
+    workshop.kpis(db, s, e)
+
+    step("trailers, coupling, regular driver")
+    horse = db.one("SELECT id FROM vehicles ORDER BY id LIMIT 1")["id"]
+    db.x("UPDATE vehicles SET truck_type='Tractor_Horse' WHERE id=?", (horse,))
+    tid = db.x("INSERT INTO trailers (asset_code, plate, capacity_t) VALUES (?,?,?)", ("TRL-901", "PG 901", 30))
+    assets.couple(db, tid, horse, reason="pg check")
+    driver = db.one("SELECT id FROM drivers ORDER BY id LIMIT 1")["id"]
+    planning.set_regular_driver(db, horse, driver)
+
+    step("compliance vault: versions, holds")
+    db.x("UPDATE drivers SET licence_class='CE' WHERE id=?", (driver,))
+    for owner_type, oid in (("vehicle", horse), ("trailer", tid), ("driver", driver)):
+        for dt in vault.types_for(owner_type):
+            if dt.required:
+                vault.add_version(db, owner_type, oid, dt.code, document_number=f"{dt.code[:4]}-{oid}-123456",
+                                  expiry_date=(date.today() + timedelta(days=300)).isoformat() if dt.expires else None,
+                                  data=b"scan", filename="scan.pdf")
+    vault.add_version(db, "vehicle", horse, "INSURANCE_SONAS", document_number="SON-RENEW-1",
+                      expiry_date=(date.today() + timedelta(days=500)).isoformat(), data=b"scan2", filename="r.pdf")
+    assert db.one("SELECT COUNT(*) AS n FROM compliance_documents WHERE status='EXPIRED_ARCHIVED'")["n"] == 1
+
+    step("workshop job and plan import")
+    wid = workshop.open_order(db, horse, "Repair", "pg check", off_road=True)
+    workshop.set_status(db, wid, "In progress")
+    workshop.complete(db, wid, "done", None, 10, 5)
+    import tempfile
+    from pathlib import Path
+    tpl = plan_import.write_template(db, Path(tempfile.mkdtemp()) / "plan.xlsx")
+    plan, problems = plan_import.read_plan(db, tpl)
+    assert not problems, problems
+    plan_import.import_plan(db, plan)
+
+    step("release at the gate with the 6 checks")
+    did = db.x("""INSERT INTO dispatches (ref, date, vehicle_id, trailer_id, driver_id, status, tonnage)
+                  VALUES ('PG-REL-1', ?, ?, ?, ?, 'Planned', 20)""", (date.today().isoformat(), horse, tid, driver))
+    for kind in ("Trailer pairing confirmation", "Waybill / loading manifest", "HOD request", "Off-site authorization"):
+        documents.add_bytes(db, kind.encode(), f"{kind}.pdf", kind, "dispatch", did)
+    actual = {"vehicle_id": horse, "trailer_id": tid, "driver_id": driver, "co_driver_id": None}
+    entered = {(i["owner_type"], i["owner_id"], i["doc_code"]): i["expected"]
+               for i in verifier.recheck_items(db, horse, tid, driver, None)}
+    res = verifier.run_checks(db, did, actual, entered, "PG 901", "TRL-901", "PG 901")
+    assert all(r["result"] == "PASS" for r in res), res
+    gate = verifier.release(db, did, actual)
+    assert gate.startswith("GP-")
+
+    step("Enable Android access (Supabase layer) and its status")
+    android_access.install(db)
+    ready, why = android_access.status(db)
+    assert ready and why == "Android access is installed.", why
+
+    step("rules as an office phone user (role authenticated)")
+    claims = json.dumps({"sub": "00000000-0000-0000-0000-000000000001", "email": "tendai@users.fleet.invalid",
+                         "app_metadata": {"role": "office", "full_name": "Tendai (phone)"}})
+    cur = db.con
+
+    def as_phone(sql: str, params: tuple = ()) -> list:
+        with cur.transaction():
+            cur.execute("SET LOCAL ROLE authenticated")
+            cur.execute("SELECT set_config('request.jwt.claims', %s, true)", (claims,))
+            cur.execute("SET LOCAL search_path TO fleet, public")
+            return cur.execute(sql, params).fetchall()
+
+    def refused(sql: str, params: tuple, words: str) -> None:
+        try:
+            as_phone(sql, params)
+        except Exception as exc:  # noqa: BLE001
+            assert words.lower() in str(exc).lower(), f"wrong error: {exc}"
+            return
+        raise AssertionError(f"not refused: {sql}")
+
+    rows = as_phone("SELECT count(*) AS n FROM fleet.v_dispatches")
+    assert rows[0]["n"] > 0
+    payload = {"ref": "PG-PHONE-1", "date": date.today().isoformat(), "vehicle_id": horse, "driver_id": driver,
+               "trailer_id": tid, "demand_type": "Customer order", "requested_by": "PG",
+               "lines": [{"product": "Copper", "unit": "t", "quantity": 20, "weight_t": 20}]}
+    new_id = as_phone("SELECT fleet.save_dispatch(%s::jsonb) AS id", (json.dumps(payload),))[0]["id"]
+    assert as_phone("SELECT status, trailer_id FROM fleet.dispatches WHERE id=%s", (new_id,))[0]["status"] == "Planned"
+    refused("SELECT fleet.start_trip(%s, %s)", (new_id, f"{date.today()} 07:00:00"), "checklist")
+    refused("UPDATE fleet.dispatches SET status='In transit' WHERE id=%s", (new_id,), "checklist")
+    as_phone("SELECT fleet.record_loaded(%s, %s::jsonb, %s)",
+             (new_id, json.dumps([{"line_no": 1, "loaded_qty": 19.5, "loaded_weight_t": 19.5}]), f"{date.today()} 06:50"))
+    assert as_phone("SELECT next_asset_code AS c FROM fleet.next_asset_code('HRS')")[0]["c"].startswith("HRS-")
+    as_phone("SELECT fleet.set_regular_driver(%s, %s)", (horse, driver))
+    # an expired document puts the trailer on hold: the phone can no longer plan with it
+    db.x("UPDATE trailers SET doc_hold='DOCUMENT_HOLD: test' WHERE id=?", (tid,))
+    payload["ref"] = "PG-PHONE-2"
+    refused("SELECT fleet.save_dispatch(%s::jsonb)", (json.dumps(payload),), "document hold")
+    db.x("UPDATE trailers SET doc_hold='' WHERE id=?", (tid,))
+    # anonymous callers see nothing
+    try:
+        with cur.transaction():
+            cur.execute("SET LOCAL ROLE anon")
+            cur.execute("SELECT count(*) FROM fleet.dispatches")
+        raise AssertionError("anon could read dispatches")
+    except AssertionError:
+        raise
+    except Exception:  # noqa: BLE001  permission denied, as intended
+        pass
+
+    step("fresh 2.8.0 install with demo data (schema fresh)")
+    from fleet_manager.demo import seed_demo
+    fresh = Database(dsn=dsn, schema="fresh")
+    fresh.user = db.user
+    seed_demo(fresh)
+    a2 = Analytics(fresh)
+    for name, fn in REPORTS.items():
+        fn(a2, s, e, None)
+    print(f"ALL {len(STEPS)} STEPS PASSED")
+
+
+if __name__ == "__main__":
+    try:
+        {"old": old, "new": new}[sys.argv[1]](sys.argv[2])
+    except Exception:
+        traceback.print_exc()
+        print(f"FAILED during: {STEPS[-1] if STEPS else sys.argv[1]}")
+        sys.exit(1)
