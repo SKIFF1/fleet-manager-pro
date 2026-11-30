@@ -12,7 +12,7 @@ MGMT_SQL_FILE = Path(__file__).resolve().parent / "android_mgmt.sql"  # reports,
 # driver app inbox (public.mobile_submissions + storage bucket); bundled as supabase/ next to fleet_manager/
 DRIVER_SQL_FILE = Path(__file__).resolve().parent.parent / "supabase" / "mobile_schema.sql"
 # functions added in later versions: if one is missing, "Enable Android access" must be pressed again
-LATEST = ("fleet.countersign(integer,boolean,text)", "fleet.report(text,text,text,integer)")
+LATEST = ("fleet.countersign(integer,boolean,text)", "fleet.report(text,text,text,integer)", "fleet.dispatch_gate()")
 ROLES = ("office", "admin")
 
 
@@ -46,11 +46,12 @@ def install(db: Database) -> None:
     from .ui.pre_dispatch import CHECKLISTS  # the checklist wording lives with its screen
     values = ", ".join(f"('{c}', '{i.replace(chr(39), chr(39) * 2)}')" for c, items in CHECKLISTS for i in items)
     count = sum(len(items) for _, items in CHECKLISTS)
-    sql = SQL_FILE.read_text(encoding="utf-8").replace("{checklist_values}", values).replace(
-        "{checklist_count}", str(count))
+    def fill(path: Path) -> str:
+        return path.read_text(encoding="utf-8").replace("{checklist_values}", values).replace(
+            "{checklist_count}", str(count))
     with db.transaction():
-        db.con.execute(sql)  # one script, no parameters: sent as a single multi-statement batch
-        db.con.execute(MGMT_SQL_FILE.read_text(encoding="utf-8"))
+        db.con.execute(fill(SQL_FILE))  # one script, no parameters: sent as a single multi-statement batch
+        db.con.execute(fill(MGMT_SQL_FILE))
         db.con.execute(DRIVER_SQL_FILE.read_text(encoding="utf-8"))
 
 

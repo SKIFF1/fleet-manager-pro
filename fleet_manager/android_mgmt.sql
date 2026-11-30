@@ -107,7 +107,9 @@ begin
   select count(*) filter (where status in ('Pass', 'N/A')), count(*) filter (where status = 'Fail')
     into ok_checks, fails from fleet.dispatch_checks where dispatch_id = p_id;
   if d.status in ('In transit', 'Completed') then
-    if ok_checks < 21 then major := major || format('Left with checklist incomplete (%s/21)', ok_checks); end if;
+    if ok_checks < {checklist_count} then
+      major := major || format('Left with checklist incomplete (%s/{checklist_count})', ok_checks);
+    end if;
     select acknowledged into ack from fleet.dispatch_handover where dispatch_id = p_id;
     if coalesce(ack, 0) <> 1 then major := major || 'No driver countersign'::text; end if;
   end if;
