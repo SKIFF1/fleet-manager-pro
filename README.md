@@ -53,11 +53,16 @@ The Android app works on the shared Supabase database, so the Windows app must u
 
 1. In the Windows app, open **Settings › Database**. Paste the Supabase connection string (in Supabase:
    **Connect** › **Session pooler**), put in your database password, then restart. Keep schema `fleet`.
-2. Open **Settings › Mobile app**, enter the project URL and the anon key, and press **Enable Android access**.
+2. Open **Settings › Mobile app**, enter the project URL, the anon key and the service role key (Supabase:
+   **Project Settings › API keys**; it stays on this computer and is only used to manage Android accounts),
+   then press **Save** and **Enable Android access**.
 3. In Supabase, add `fleet` to **Project Settings › Data API › Exposed schemas**.
-4. On the phone, tap **Scan QR code** and photograph the QR code from **Settings › Mobile app › Connect a
-   phone**. Then tap **Request an account**.
-5. Back in the Windows app, open **Android accounts**, select the account and press **Grant office access**.
+4. Under **Android accounts**, press **Add account** and give each person a username, a password and their
+   access (Office or Admin). **Reset password** and **Delete account** are next to it.
+5. On the phone, tap **Scan QR code** and photograph the QR code from **Settings › Mobile app › Connect a
+   phone**. Then sign in with the username and password. Nobody needs an email address.
+
+Older accounts made with an email address keep working: type the full email address in the Username box.
 
 ## Local copy
 

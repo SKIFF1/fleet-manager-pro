@@ -3,14 +3,15 @@ from typing import Any, Callable
 
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QFormLayout, QFrame, QHBoxLayout, QLineEdit, QMessageBox, QSpinBox,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QDialog, QFormLayout, QFrame, QHBoxLayout, QLineEdit, QMessageBox,
+                               QSpinBox, QVBoxLayout, QWidget)
 
 from .. import android_access, pairing
+from ..auth import password_problem
 from ..database import Database
 from ..mobile import apply_submission, fetch_pending, load_config, mark_remote, save_config
 from .responsive import FlowLayout
-from .common import button, fill_table, label, make_table
+from .common import Fld, RecordDialog, button, fill_table, label, make_table
 from .integrations import TrackingService
 
 PROJECT_DIR = Path(__file__).resolve().parents[2]
@@ -86,11 +87,12 @@ class MobileTab(QWidget):
     def __init__(self, db: Database, service: MobileService, on_change: Callable[[], None]) -> None:
         super().__init__()
         self.db, self.svc, self.on_change = db, service, on_change
-        self.url, self.key, self.email, self.password, self.bucket = (QLineEdit() for _ in range(5))
+        self.url, self.key, self.email, self.password, self.bucket, self.service_key = (QLineEdit() for _ in range(6))
         self.url.setPlaceholderText("https://<project>.supabase.co")
         self.key.setPlaceholderText("anon / publishable key (Project Settings > API)")
-        self.email.setPlaceholderText("office account with the 'office' role")
-        for w in (self.key, self.password):
+        self.email.setPlaceholderText("username of an account with office access")
+        self.service_key.setPlaceholderText("service_role / secret key: only to add Android accounts")
+        for w in (self.key, self.password, self.service_key):
             w.setEchoMode(QLineEdit.EchoMode.Password)
         self.auto = QCheckBox("Import automatically every")
         self.interval = QSpinBox()
@@ -110,8 +112,9 @@ class MobileTab(QWidget):
                       "Saved on this computer only.", "muted")
         intro.setWordWrap(True)
         form.addRow(intro)
-        for text, w in (("Project URL", self.url), ("Anon key", self.key), ("Office email", self.email),
-                        ("Office password", self.password), ("Storage bucket", self.bucket)):
+        for text, w in (("Project URL", self.url), ("Anon key", self.key), ("Service role key", self.service_key),
+                        ("Office username", self.email), ("Office password", self.password),
+                        ("Storage bucket", self.bucket)):
             form.addRow(text, w)
         form.addRow("", auto)
         actions = FlowLayout()
@@ -147,10 +150,13 @@ class MobileTab(QWidget):
         self.android_state.setTextFormat(Qt.TextFormat.RichText)
         al.addWidget(self.android_state)
         abar = FlowLayout()
-        abar.addWidget(label("Accounts (people sign up in the phone app)", "muted"))
+        abar.addWidget(label("Accounts: phones sign in with the username and password set here", "muted"))
         abar.addStretch(1)
-        abar.addWidget(button("Remove access", lambda: self.set_role(None), "danger"))
-        abar.addWidget(button("Grant office access", lambda: self.set_role("office")))
+        abar.addWidget(button("Delete account", self.delete_account, "danger"))
+        abar.addWidget(button("Remove access", lambda: self.set_role(None), "ghost"))
+        abar.addWidget(button("Grant office access", lambda: self.set_role("office"), "ghost"))
+        abar.addWidget(button("Reset password", self.reset_account_password))
+        abar.addWidget(button("+  Add account", self.add_account, "primary"))
         al.addLayout(abar)
         self.accounts = make_table()
         self.accounts.setMinimumHeight(150)
@@ -175,8 +181,8 @@ class MobileTab(QWidget):
         pl.addWidget(self.qr, 0, Qt.AlignmentFlag.AlignTop)
         right = QVBoxLayout()
         right.addWidget(label("Connect a phone", "sectionTitle"))
-        steps = label("On the phone's sign-in screen tap <b>Scan QR code</b> and point it at this code (or paste the "
-                      "text below). Then grant the new account office access above.", "muted")
+        steps = label("On the phone tap <b>Scan QR code</b> and point it at this code (or paste the text below). "
+                      "Then sign in with a username and password from <b>Add account</b> above.", "muted")
         steps.setWordWrap(True)
         steps.setTextFormat(Qt.TextFormat.RichText)
         right.addWidget(steps)
@@ -196,7 +202,7 @@ class MobileTab(QWidget):
     def refresh(self) -> None:
         cfg = load_config()
         for w, k in ((self.url, "url"), (self.key, "anon_key"), (self.email, "email"), (self.password, "password"),
-                     (self.bucket, "bucket")):
+                     (self.bucket, "bucket"), (self.service_key, "service_key")):
             w.setText(str(cfg.get(k) or ""))
         self.auto.setChecked(bool(cfg.get("auto")))
         self.interval.setValue(int(cfg.get("interval_s") or 120))
@@ -242,8 +248,8 @@ class MobileTab(QWidget):
         ready, why = android_access.status(self.db)
         self.install_btn.setEnabled(ready)
         rows = android_access.accounts(self.db) if ready else []
-        fill_table(self.accounts, ["id", "Email", "Name", "Access", "Created", "Last sign-in"],
-                   [[r["id"], r["email"], r["full_name"], r["role"].capitalize() if r["role"] else "No access",
+        fill_table(self.accounts, ["id", "Username", "Name", "Access", "Created", "Last sign-in"],
+                   [[r["id"], r["username"], r["full_name"], r["role"].capitalize() if r["role"] else "No access",
                      r["created"], r["last_sign_in"] or "Never"] for r in rows])
         self.accounts.setColumnHidden(0, True)
         cfg = load_config()
@@ -258,7 +264,7 @@ class MobileTab(QWidget):
             (None, "Schema 'fleet' exposed to the phone app",
              "Supabase > Project Settings > Data API > Exposed schemas: add 'fleet' and save."),
             (any(r["role"] in android_access.ROLES for r in rows), "At least one account has office access",
-             "Sign up in the phone app, then select the account below and press 'Grant office access'."),
+             "Enter the service role key above, then press 'Add account' below."),
         ]
         self._steps = steps
         self._render_steps()
@@ -295,18 +301,93 @@ class MobileTab(QWidget):
                                                         "accounts that should use the Android app.")
         self._load_android()
 
-    def set_role(self, role: str | None) -> None:
+    def _selected_account(self) -> tuple[str, str] | None:
+        """(user id, username) of the selected Android account."""
         sel = self.accounts.selectionModel().selectedRows()
         if not sel:
             QMessageBox.information(self, "Android accounts", "Select an account first.")
+            return None
+        row = sel[0].row()
+        return self.accounts.item(row, 0).text(), self.accounts.item(row, 1).text()
+
+    def set_role(self, role: str | None) -> None:
+        acc = self._selected_account()
+        if acc:
+            android_access.set_role(self.db, acc[0], role)
+            self._load_android()
+
+    def _account_job(self, job: Callable[[str, str], None], done_text: str) -> None:
+        """Run an Auth admin API call (network) in the background, then report and reload the list."""
+        url, key = self.url.text().strip(), self.service_key.text().strip()
+        if not (url and key):
+            QMessageBox.information(self, "Android accounts", "Enter the project URL and the service role key "
+                                    "(Supabase > Project Settings > API keys), then try again.")
             return
-        android_access.set_role(self.db, self.accounts.item(sel[0].row(), 0).text(), role)
-        self._load_android()
+        self.save()
+
+        def finished(_result: Any, error: Exception | None) -> None:
+            if error:
+                QMessageBox.warning(self, "Android accounts", str(error))
+                return
+            self._load_android()
+            QMessageBox.information(self, "Android accounts", done_text)
+
+        self.svc.runner.run(lambda: job(url, key), finished)
+
+    def _ask_password(self, title: str) -> str | None:
+        while True:
+            dlg = RecordDialog(self.db, title, [Fld("password", "New password", "secret", required=True),
+                                                Fld("confirm", "Confirm password", "secret", required=True)], parent=self)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return None
+            v = dlg.values()
+            problem = password_problem(v["password"], v["confirm"])
+            if not problem:
+                return v["password"]
+            QMessageBox.warning(self, "Password", problem)
+
+    def add_account(self) -> None:
+        fields = [Fld("full_name", "Full name", required=True), Fld("username", "Username", required=True),
+                  Fld("role", "Access", "choice", ("Office", "Admin"), default="Office")]
+        v: dict[str, Any] | None = None
+        while True:  # reopen with what was typed until the username is acceptable
+            dlg = RecordDialog(self.db, "New Android account", fields, v, self)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            v = dlg.values()
+            v["username"] = str(v["username"]).strip().lower()
+            problem = android_access.username_problem(v["username"])
+            if not problem:
+                break
+            QMessageBox.warning(self, "Username", problem)
+        password = self._ask_password(f"Password for {v['username']}")
+        if password is None:
+            return
+        name, username, role = str(v["full_name"]).strip(), v["username"], str(v["role"]).lower()
+        self._account_job(
+            lambda url, key: android_access.create_account(url, key, username, name, password, role),
+            f"Account '{username}' created. On the phone, sign in with this username and password.")
+
+    def reset_account_password(self) -> None:
+        acc = self._selected_account()
+        password = self._ask_password(f"Reset password - {acc[1]}") if acc else None
+        if acc and password:
+            self._account_job(lambda url, key: android_access.reset_password(url, key, acc[0], password),
+                              f"Password changed for {acc[1]}. Their phone signs in again with the new password.")
+
+    def delete_account(self) -> None:
+        acc = self._selected_account()
+        if acc and QMessageBox.question(
+                self, "Delete account", f"Delete the Android account '{acc[1]}'? They can no longer sign in. "
+                "Records they made keep their name.") == QMessageBox.StandardButton.Yes:
+            self._account_job(lambda url, key: android_access.delete_account(url, key, acc[0]),
+                              f"Account '{acc[1]}' deleted.")
 
     def _cfg(self) -> dict[str, Any]:
         return {"url": self.url.text().strip(), "anon_key": self.key.text().strip(), "email": self.email.text().strip(),
                 "password": self.password.text(), "bucket": self.bucket.text().strip() or "fleet-uploads",
-                "auto": self.auto.isChecked(), "interval_s": self.interval.value()}
+                "auto": self.auto.isChecked(), "interval_s": self.interval.value(),
+                "service_key": self.service_key.text().strip()}
 
     def save(self) -> None:
         save_config(self._cfg())
@@ -317,7 +398,7 @@ class MobileTab(QWidget):
     def import_now(self) -> None:
         self.save()
         if not self.svc.configured():
-            QMessageBox.information(self, "Driver app", "Fill in the Supabase URL, key, office email and password.")
+            QMessageBox.information(self, "Driver app", "Fill in the Supabase URL, key, office username and password.")
             return
         self.state.setText("Importing...")
 

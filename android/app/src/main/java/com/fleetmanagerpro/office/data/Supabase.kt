@@ -24,6 +24,7 @@ data class Session(
     val role: String,
 ) {
     val isOffice get() = role == "office" || role == "admin"
+    val username get() = Supabase.username(email)
 }
 
 /**
@@ -97,8 +98,9 @@ class Supabase(private val context: Context) {
         val part = access.split(".")[1]
         val claims = JSONObject(String(Base64.getUrlDecoder().decode(part.padEnd((part.length + 3) / 4 * 4, '='))))
         val meta = claims.optJSONObject("user_metadata") ?: JSONObject()
-        Session(access, refresh, claims.optString("email"), meta.optString("full_name"),
-            claims.optJSONObject("app_metadata")?.optString("role").orEmpty())
+        val app = claims.optJSONObject("app_metadata") ?: JSONObject()
+        Session(access, refresh, claims.optString("email"),
+            app.optString("full_name").ifBlank { meta.optString("full_name") }, app.optString("role"))
     } catch (e: Exception) {
         null
     }
@@ -168,21 +170,14 @@ class Supabase(private val context: Context) {
     }
 
     // ── Auth ──
-    suspend fun signIn(email: String, password: String): Session {
+    /** Username + password. Accounts are created by an administrator in the Windows app; phones never sign up. */
+    suspend fun signIn(username: String, password: String): Session {
         val r = http("POST", "/auth/v1/token?grant_type=password",
-            JSONObject().put("email", email.trim()).put("password", password).toString().toByteArray(), auth = false)
+            JSONObject().put("email", loginEmail(username)).put("password", password).toString().toByteArray(),
+            auth = false)
         if (r.code !in 200..299) throw ApiException(
-            if (r.code == 400) "Incorrect email or password." else errorText(r), r.code)
+            if (r.code == 400) "Incorrect username or password." else errorText(r), r.code)
         return saveTokens(JSONObject(r.body))
-    }
-
-    suspend fun signUp(email: String, password: String, fullName: String): Session? {
-        val body = JSONObject().put("email", email.trim()).put("password", password)
-            .put("data", JSONObject().put("full_name", fullName.trim()))
-        val r = http("POST", "/auth/v1/signup", body.toString().toByteArray(), auth = false)
-        if (r.code !in 200..299) throw ApiException(errorText(r), r.code)
-        val o = JSONObject(r.body)
-        return if (o.has("access_token")) saveTokens(o) else null  // null: email confirmation required
     }
 
     private suspend fun refresh() = refreshLock.withLock {
@@ -231,6 +226,17 @@ class Supabase(private val context: Context) {
         authed("GET", "/storage/v1/object/$bucket/${path.split('/').joinToString("/") { enc(it) }}").bytes
 
     companion object {
+        /**
+         * Supabase Auth needs an email address, so each username maps to one on a reserved domain that can never
+         * receive mail. Must match USERNAME_DOMAIN in fleet_manager/android_access.py.
+         */
+        const val USERNAME_DOMAIN = "users.fleet.invalid"
+
+        /** "tendai" -> "tendai@users.fleet.invalid"; a full email address (older accounts) is used as it is. */
+        fun loginEmail(login: String): String = login.trim().lowercase().let { if ('@' in it) it else "$it@$USERNAME_DOMAIN" }
+
+        fun username(email: String): String = email.removeSuffix("@$USERNAME_DOMAIN")
+
         fun enc(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
     }
 }

@@ -140,10 +140,8 @@ private fun ServerLine(model: AppModel, onChange: () -> Unit) {
 
 @Composable
 fun LoginScreen(model: AppModel) {
-    var email by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
-    var creating by remember { mutableStateOf(false) }
     var changingServer by remember { mutableStateOf(!model.api.configured) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -156,28 +154,22 @@ fun LoginScreen(model: AppModel) {
             return@FormPage
         }
         Panel { ServerLine(model) { changingServer = true } }
-        Panel(title = if (creating) "Request an account" else "Sign in") {
-            if (creating) OutlinedTextField(name, { name = it }, label = { Text("Full name") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(email, { email = it }, label = { Text("Email") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
-            OutlinedTextField(password, { password = it }, label = { Text("Password") }, singleLine = true,
+        Panel(title = "Sign in") {
+            OutlinedTextField(username, { username = it; error = null }, label = { Text("Username") }, singleLine = true,
+                modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii))
+            OutlinedTextField(password, { password = it; error = null }, label = { Text("Password") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth(), visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
             ErrorText(error)
             Button(
-                enabled = !busy && email.isNotBlank() && password.length >= 6 && (!creating || name.isNotBlank()),
+                enabled = !busy && username.isNotBlank() && password.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     busy = true
                     error = null
                     scope.launch {
                         try {
-                            if (creating) {
-                                val s = model.api.signUp(email, password, name)
-                                if (s == null) error = "Check your email to confirm the account, then sign in."
-                                else model.signedIn(s)
-                            } else model.signedIn(model.api.signIn(email, password))
+                            model.signedIn(model.api.signIn(username, password))
                         } catch (e: ApiException) {
                             error = e.message
                         } finally {
@@ -185,13 +177,10 @@ fun LoginScreen(model: AppModel) {
                         }
                     }
                 },
-            ) { Text(if (busy) "Please wait..." else if (creating) "Create account" else "Sign in") }
-            TextButton(onClick = { creating = !creating; error = null }) {
-                Text(if (creating) "I have an account" else "Request an account")
-            }
+            ) { Text(if (busy) "Please wait..." else "Sign in") }
         }
-        Text("New accounts need office access, granted by an administrator in the Windows app.",
-            color = Palette.muted, fontSize = 12.sp)
+        Text("No account yet? An administrator creates your username and password in the Windows app " +
+            "(Settings > Mobile app > Android accounts).", color = Palette.muted, fontSize = 12.sp)
     }
 }
 
@@ -199,10 +188,10 @@ fun LoginScreen(model: AppModel) {
 fun WaitingForAccess(model: AppModel) {
     val s = model.session ?: return
     FormPage {
-        Brand("Signed in as ${s.email}")
+        Brand("Signed in as ${s.username}")
         Panel(title = "Waiting for office access") {
-            Text("Your account works, but it has not been given office access yet. Ask an administrator to open the " +
-                "Windows app, go to Settings > Mobile app > Android accounts, select your email and press " +
+            Text("Your account works, but it has no office access. Ask an administrator to open the " +
+                "Windows app, go to Settings > Mobile app > Android accounts, select your username and press " +
                 "'Grant office access'. Then tap Check again.", color = Palette.muted)
             Button(onClick = { model.run { model.api.reloadSession()?.let(model::signedIn) } },
                 modifier = Modifier.fillMaxWidth()) { Text("Check again") }
@@ -221,8 +210,8 @@ fun SettingsScreen(model: AppModel) {
             TextButton(onClick = { model.settingsOpen = false }) { Text("Done") }
         }
         Panel(title = "Account") {
-            KeyValue("Signed in as", s?.name?.ifBlank { s.email } ?: "")
-            KeyValue("Email", s?.email ?: "")
+            KeyValue("Signed in as", s?.name?.ifBlank { s.username } ?: "")
+            KeyValue("Username", s?.username ?: "")
             KeyValue("Access", s?.role?.replaceFirstChar { it.uppercase() } ?: "")
             OutlinedButton(onClick = model::signOut, modifier = Modifier.fillMaxWidth()) { Text("Sign out") }
         }
