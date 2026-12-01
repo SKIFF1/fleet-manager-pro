@@ -259,15 +259,15 @@ class LiveTripsTab(QWidget):
         self.updated = label("", "muted")
         bar.addWidget(self.updated, 1)
         for text, kind in (("Checkpoint / delay", "CHECKPOINT"), ("Breakdown", "BREAKDOWN"), ("Accident", "ACCIDENT")):
-            bar.addWidget(button(text, lambda k=kind: self.event(k), "danger" if kind == "ACCIDENT" else ""))
+            bar.addWidget(button(text, lambda k=kind: self.log_event(k), "danger" if kind == "ACCIDENT" else ""))
         bar.addWidget(more_button([
-            ("Resumed / moving again", lambda: self.event("RESUMED")),
-            ("Breakdown cleared", lambda: self.event("BREAKDOWN_CLEARED")),
-            ("Driver handover", lambda: self.event("DRIVER_HANDOVER")),
-            ("Trailer swap", lambda: self.event("TRAILER_SWAP")),
-            ("Arrived at destination", lambda: self.event("ARRIVED_DESTINATION")),
-            ("Returned to base", lambda: self.event("RETURNED_BASE")), None,
-            ("File accident report...", self.file_report), ("Timeline", self.timeline), ("Note", lambda: self.event("NOTE"))]))
+            ("Resumed / moving again", lambda: self.log_event("RESUMED")),
+            ("Breakdown cleared", lambda: self.log_event("BREAKDOWN_CLEARED")),
+            ("Driver handover", lambda: self.log_event("DRIVER_HANDOVER")),
+            ("Trailer swap", lambda: self.log_event("TRAILER_SWAP")),
+            ("Arrived at destination", lambda: self.log_event("ARRIVED_DESTINATION")),
+            ("Returned to base", lambda: self.log_event("RETURNED_BASE")), None,
+            ("File accident report...", self.file_report), ("Timeline", self.timeline), ("Note", lambda: self.log_event("NOTE"))]))
         bar.addWidget(button("Post-trip sheet...", self.close_trip, "primary",
                              "Close a returned trip with times, fuel, driver split and custody locks"))
         self.table = make_table()
@@ -318,7 +318,7 @@ class LiveTripsTab(QWidget):
             return None
         return self._rows.get(int(self.table.item(sel[0].row(), 0).text()))
 
-    def event(self, kind: str) -> None:
+    def log_event(self, kind: str) -> None:  # not "event": that would replace QWidget.event
         d = self._selected()
         if not d:
             return
