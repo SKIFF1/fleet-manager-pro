@@ -323,6 +323,70 @@ def r_rechecks(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
                                ORDER BY v.checked_at, d.ref, v.run_no, v.check_no""", (s, e, vid, vid))]
 
 
+def r_trip_variance(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """Planned vs actual per trip: departure, transit time, distance, fuel, payload, driver split, custody."""
+    from .trips import variance
+    out = []
+    for d in a.dispatch_rows(s, e, vid):
+        if d["status"] not in ("In transit", "Completed"):
+            continue
+        sheet = a.db.one("SELECT * FROM trip_sheets WHERE dispatch_id=? ORDER BY id DESC LIMIT 1", (d["id"],))
+        v = variance(d, sheet)
+
+        def r1(x: float | None) -> float | None:
+            return None if x is None else round(x, 1)
+
+        out.append({"Ref": d["ref"], "Date": d["date"], "Horse / truck code": d["horse_code"] or "",
+                    "Vehicle": d["reg"], "Trailer code": d["trailer_code"] or "", "Driver": d["driver"],
+                    "Co-driver": d["co_driver"] or "", "Route": d["route_name"] or f"{d['origin']} > {d['destination']}",
+                    "State": d["trip_state"] or d["status"],
+                    "Departure delay min": r1(v["departure_delay_min"]),
+                    "On-time departure": "" if v["on_time_departure"] is None else ("Yes" if v["on_time_departure"] else "No"),
+                    "Planned transit h": r1(v["planned_transit_h"]), "Actual transit h": r1(v["actual_transit_h"]),
+                    "Transit var %": r1(v["transit_var_pct"]), "Planned km": r1(v["planned_km"]),
+                    "Actual km": r1(v["actual_km"]), "Distance var %": r1(v["distance_var_pct"]),
+                    "Planned fuel L": r1(v["planned_fuel_l"]), "Actual fuel L": r1(v["actual_fuel_l"]),
+                    "Fuel var %": r1(v["fuel_var_pct"]), "L/100km": r1(v["l_per_100km"]),
+                    "Planned t": v["planned_t"], "Actual t": v["actual_t"], "Payload var %": r1(v["payload_var_pct"]),
+                    "Driver km": (sheet or {}).get("primary_driver_km"), "Co-driver km": (sheet or {}).get("co_driver_km"),
+                    "Keys returned": "Yes" if (sheet or {}).get("keys_returned") else "",
+                    "Pouch returned": "Yes" if (sheet or {}).get("pouch_returned_to_safe") else "",
+                    "Logbook verified": "Yes" if (sheet or {}).get("logbook_verified") else ""})
+    return out
+
+
+def r_incidents(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
+    """Accidents (with the 24-hour report status), breakdowns, delays and GPS alerts of the period."""
+    from datetime import datetime
+    from .trips import gps_alerts
+    out = []
+    for ev in a.db.q("""SELECT e.*, d.ref, v.asset_code, v.reg, dr.name AS driver FROM trip_events e
+                        JOIN dispatches d ON d.id = e.dispatch_id JOIN vehicles v ON v.id = d.vehicle_id
+                        JOIN drivers dr ON dr.id = d.driver_id
+                        WHERE e.event_type IN ('ACCIDENT', 'BREAKDOWN', 'DELAY', 'CHECKPOINT')
+                          AND substr(e.at, 1, 10) BETWEEN ? AND ? AND (? IS NULL OR d.vehicle_id = ?)
+                        ORDER BY e.at""", (s, e, vid, vid)):
+        sla = ""
+        if ev["event_type"] == "ACCIDENT":
+            if ev["report_filed_at"]:
+                sla = "Report on time" if ev["report_filed_at"] <= ev["report_due_at"] else "Report LATE"
+            else:
+                sla = "Report OVERDUE" if ev["report_due_at"] < datetime.now().strftime("%Y-%m-%d %H:%M:%S") else "Report due"
+        out.append({"When": ev["at"][:16], "Type": ev["event_type"].replace("_", " ").title(), "Ref": ev["ref"],
+                    "Horse / truck": f"{ev['asset_code'] or ''} {ev['reg']}".strip(), "Driver": ev["driver"],
+                    "Where": ev["location"] or "", "Delay min": ev["delay_mins"] or None, "Details": ev["details"] or "",
+                    "24 h report": sla, "Report due": (ev["report_due_at"] or "")[:16],
+                    "Report filed": (ev["report_filed_at"] or "")[:16]})
+    for d in a.dispatch_rows(s, e, vid):
+        if d["status"] in ("In transit", "Completed"):
+            for alert in gps_alerts(a.db, d):
+                out.append({"When": (d["started_at"] or d["date"])[:16], "Type": "GPS alert", "Ref": d["ref"],
+                            "Horse / truck": f"{d['horse_code'] or ''} {d['reg']}".strip(), "Driver": d["driver"],
+                            "Where": "", "Delay min": None, "Details": alert, "24 h report": "", "Report due": "",
+                            "Report filed": ""})
+    return sorted(out, key=lambda r: r["When"])
+
+
 def r_my_kpis(a: Analytics, s: str, e: str, vid: int | None) -> list[Row]:
     """The KPIs the signed-in user picked (Dashboard > Choose KPIs), against the previous period. Fleet-wide."""
     from .kpis import scorecard
@@ -348,6 +412,8 @@ REPORTS: dict[str, ReportFn] = {
     "Planned vs actual loaded": r_planned_actual,
     "Demand by requester (where loads come from)": r_demand,
     "Trailer coupling history (swaps)": r_couplings,
+    "Planned vs actual trips (variance)": r_trip_variance,
+    "Incidents & violations": r_incidents,
     "Plan vs actual resources (substitutions)": r_substitutions,
     "Gate recheck results (6 checks)": r_rechecks,
     "Pre-dispatch checklist results": r_pre_dispatch,

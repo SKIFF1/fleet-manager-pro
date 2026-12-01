@@ -190,6 +190,7 @@ private fun DispatchDetail(model: AppModel, id: Int, onBack: (() -> Unit)?, onEd
     val docs = rememberLoad(model, "dispatch-docs-$id") { model.repo.documents("dispatch", id) }
     var completing by remember { mutableStateOf(false) }
     var confirmStart by remember { mutableStateOf(false) }
+    var logging by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val picker = rememberFilePicker { f ->
         model.run({ model.message("Document attached"); model.changed() }) {
@@ -212,6 +213,7 @@ private fun DispatchDetail(model: AppModel, id: Int, onBack: (() -> Unit)?, onEd
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (d.status == "Planned") OutlinedButton(onClick = { confirmStart = true }) { Text("▶ Start trip") }
             if (d.status == "In transit") Button(onClick = { completing = true }) { Text("✓ Complete trip") }
+            if (d.status == "In transit") OutlinedButton(onClick = { logging = true }) { Text("Log event") }
             OutlinedButton(onClick = onChecklist) { Text("Checklist ${d.checksDone}/21") }
             if (d.status != "Completed") OutlinedButton(onClick = onEdit) { Text("Edit") }
         }
@@ -223,6 +225,10 @@ private fun DispatchDetail(model: AppModel, id: Int, onBack: (() -> Unit)?, onEd
                 { m -> KeyValue("Load", "${fmt(d.tonnage, 3)} t of ${fmt(d.capacity)} t", m) },
                 { m -> KeyValue("Distance", "${fmt(d.distanceKm)} km", m) },
             ), minItemWidth = 140.dp)
+            if (d.tripState.isNotBlank()) Text("Live: " + d.tripState.replace('_', ' ').lowercase()
+                .replaceFirstChar { it.uppercase() } + if (d.gatePass.isNotBlank()) " · gate pass ${d.gatePass}" else "",
+                color = if (d.tripState in listOf("BREAKDOWN_HOLD", "ACCIDENT_ALERT")) Palette.bad else Palette.accent,
+                fontWeight = FontWeight.SemiBold)
             if (d.completedBy.isNotBlank()) Text("Completed by ${d.completedBy} at ${d.completedAt}", color = Palette.ok)
             if (d.notes.isNotBlank()) Text(d.notes, color = Palette.muted)
         }
@@ -268,6 +274,7 @@ private fun DispatchDetail(model: AppModel, id: Int, onBack: (() -> Unit)?, onEd
         LoadedDialog(model, d, lines) { confirmStart = false }
     }
     if (completing) state.data?.first?.let { d -> CompleteTripDialog(model, d) { completing = false } }
+    if (logging) state.data?.first?.let { d -> TripEventDialog(model, d) { logging = false } }
 }
 
 @Composable
@@ -324,6 +331,47 @@ private fun CompleteTripDialog(model: AppModel, d: Dispatch, onClose: () -> Unit
                     }
                 }
             }) { Text(if (busy) "Saving..." else "Complete trip") }
+        },
+        dismissButton = { TextButton(onClick = onClose, enabled = !busy) { Text("Cancel") } },
+    )
+}
+
+private val TRIP_EVENTS = listOf(
+    "CHECKPOINT" to "Checkpoint / border", "DELAY" to "Delay on the road", "RESUMED" to "Moving again",
+    "BREAKDOWN" to "Breakdown", "BREAKDOWN_CLEARED" to "Breakdown fixed", "ACCIDENT" to "Accident (24 h report clock)",
+    "ARRIVED_DESTINATION" to "Arrived at destination", "RETURNED_BASE" to "Back at base", "NOTE" to "Note",
+)
+
+/** Log a live trip event from the phone: same states and accident clock as the Windows Live trips board. */
+@Composable
+private fun TripEventDialog(model: AppModel, d: Dispatch, onClose: () -> Unit) {
+    var type by remember { mutableStateOf(TRIP_EVENTS.first()) }
+    var location by remember { mutableStateOf("") }
+    var details by remember { mutableStateOf("") }
+    var delay by remember { mutableStateOf(0.0) }
+    var busy by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onClose() }, containerColor = Palette.panel,
+        title = { Text("Trip event · ${d.ref}") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Dropdown("Event", TRIP_EVENTS, type, { it.second }, { type = it }, Modifier.fillMaxWidth())
+                OutlinedTextField(location, { location = it }, label = { Text("Where") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth())
+                if (type.first in listOf("CHECKPOINT", "DELAY", "BREAKDOWN"))
+                    NumberField("Delay", delay, { delay = it }, Modifier.fillMaxWidth(), "min")
+                OutlinedTextField(details, { details = it }, label = { Text(if (type.first == "ACCIDENT")
+                    "What happened (required)" else "Details") }, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            Button(enabled = !busy && (type.first != "ACCIDENT" || details.isNotBlank()), onClick = {
+                busy = true
+                model.run({ model.message("${type.second} logged"); model.changed(); onClose() }) {
+                    try { model.repo.logTripEvent(d.id, type.first, location.trim(), details.trim(), delay) }
+                    finally { busy = false }
+                }
+            }) { Text(if (busy) "Saving..." else "Save") }
         },
         dismissButton = { TextButton(onClick = onClose, enabled = !busy) { Text("Cancel") } },
     )

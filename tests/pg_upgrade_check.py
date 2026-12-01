@@ -151,6 +151,18 @@ def new(dsn: str) -> None:
     payload["ref"] = "PG-PHONE-2"
     refused("SELECT fleet.save_dispatch(%s::jsonb)", (json.dumps(payload),), "document hold")
     db.x("UPDATE trailers SET doc_hold='' WHERE id=?", (tid,))
+    # live trip events from the phone on the released trip
+    with db.transaction():
+        db.allow_history_load()
+        db.exec("UPDATE dispatches SET status='In transit', started_at=? WHERE id=?", (f"{date.today()} 06:00:00", did))
+    as_phone("SELECT fleet.log_trip_event(%s, 'CHECKPOINT', %s, 'Kasumbalesa', '', 90)", (did, f"{date.today()} 09:00:00"))
+    as_phone("SELECT fleet.log_trip_event(%s, 'ACCIDENT', %s, 'Likasi', 'minor collision', 0)",
+             (did, f"{date.today()} 11:00:00"))
+    st = db.one("SELECT trip_state FROM dispatches WHERE id=?", (did,))["trip_state"]
+    assert st == "ACCIDENT_ALERT", st
+    due = db.one("SELECT report_due_at FROM trip_events WHERE dispatch_id=? AND event_type='ACCIDENT'", (did,))
+    assert due["report_due_at"] == f"{date.today() + timedelta(days=1)} 11:00:00", due
+    refused("SELECT fleet.log_trip_event(%s, 'ACCIDENT', %s, '', '', 0)", (did, f"{date.today()} 12:00:00"), "describe")
     # anonymous callers see nothing
     try:
         with cur.transaction():

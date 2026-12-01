@@ -40,7 +40,7 @@ begin
                            'gps_points', 'vehicle_updates', 'trip_sheets', 'trip_activities', 'driver_training',
                            'dispatch_checks', 'dispatch_handover', 'documents', 'driver_assignments',
                            'work_orders', 'trailers', 'trailer_couplings',
-                           'compliance_documents', 'dispatch_verifications', 'pouch_custody'] loop
+                           'compliance_documents', 'dispatch_verifications', 'pouch_custody', 'trip_events'] loop
     execute format('alter table fleet.%I enable row level security', t);
     execute format('drop policy if exists office_all on fleet.%I', t);
     execute format('create policy office_all on fleet.%I for all to authenticated '
@@ -312,9 +312,47 @@ begin
     insert into fleet.pouch_custody (trailer_id, dispatch_id, status, at, by_user, driver_id)
     values (d.trailer_id, d.id, 'ISSUED_TO_DRIVER', p_at, fleet.actor(), d.driver_id);
   end if;
+  update fleet.dispatches set trip_state = 'DISPATCHED_EN_ROUTE', trip_state_at = p_at where id = d.id;
+  insert into fleet.trip_events (dispatch_id, event_type, at, details, reported_by, source)
+  values (d.id, 'DEPARTED', p_at, 'gate pass ' || d.gate_pass_no, fleet.actor(), 'Android');
   insert into fleet.vehicle_updates (vehicle_id, ts, kind, message, author)
   values (d.vehicle_id, p_at, 'Status', 'Trip ' || d.ref || ' released (' || d.gate_pass_no || '): ' || d.origin
           || ' to ' || d.destination, fleet.actor());
+end $$;
+
+-- live trip events from the phone (same states and 24-hour accident clock as trips.py on Windows)
+create or replace function fleet.log_trip_event(p_id integer, p_type text, p_at text, p_location text,
+                                                p_details text, p_delay_mins double precision) returns void
+language plpgsql as $$
+declare
+  d fleet.dispatches;
+  v_state text := case p_type when 'CHECKPOINT' then 'AT_CHECKPOINT_DELAYED' when 'DELAY' then 'AT_CHECKPOINT_DELAYED'
+                    when 'RESUMED' then 'DISPATCHED_EN_ROUTE' when 'BREAKDOWN' then 'BREAKDOWN_HOLD'
+                    when 'BREAKDOWN_CLEARED' then 'DISPATCHED_EN_ROUTE' when 'ACCIDENT' then 'ACCIDENT_ALERT'
+                    when 'ARRIVED_DESTINATION' then 'DISPATCHED_EN_ROUTE' when 'RETURNED_BASE' then 'RETURNED_PENDING_TRIPSHEET'
+                    end;
+begin
+  perform fleet.require_office();
+  if p_type not in ('CHECKPOINT', 'DELAY', 'RESUMED', 'BREAKDOWN', 'BREAKDOWN_CLEARED', 'ACCIDENT',
+                    'ARRIVED_DESTINATION', 'RETURNED_BASE', 'NOTE') then
+    raise exception 'Unknown trip event %', p_type;
+  end if;
+  if p_type = 'ACCIDENT' and coalesce(trim(p_details), '') = '' then
+    raise exception 'Describe the accident (what happened, injuries, damage)';
+  end if;
+  select * into d from fleet.dispatches where id = p_id;
+  if d.id is null or d.status <> 'In transit' then raise exception 'Trip events can only be logged on a trip in transit'; end if;
+  insert into fleet.trip_events (dispatch_id, event_type, at, location, details, delay_mins, report_due_at, reported_by, source)
+  values (p_id, p_type, p_at, coalesce(p_location, ''), coalesce(p_details, ''), coalesce(p_delay_mins, 0),
+          case when p_type = 'ACCIDENT' then to_char(p_at::timestamp + interval '24 hours', 'YYYY-MM-DD HH24:MI:SS') end,
+          fleet.actor(), 'Android');
+  if v_state is not null then
+    update fleet.dispatches set trip_state = v_state, trip_state_at = p_at where id = p_id;
+  end if;
+  insert into fleet.vehicle_updates (vehicle_id, ts, kind, message, author)
+  values (d.vehicle_id, p_at, case when v_state is null then 'Note' else 'Status' end,
+          'Trip ' || d.ref || ': ' || lower(replace(p_type, '_', ' ')) ||
+          case when coalesce(p_location, '') <> '' then ' at ' || p_location else '' end, fleet.actor());
 end $$;
 
 create or replace function fleet.complete_trip(p_id integer, p_at text, p_start double precision,
@@ -333,6 +371,7 @@ begin
     raise exception 'Only a trip in transit can be completed (start it first)';
   end if;
   update fleet.dispatches set status = 'Completed', completed_at = p_at, completed_by = fleet.actor(),
+         trip_state = 'RETURNED_PENDING_TRIPSHEET', trip_state_at = p_at,
          planned_km = coalesce(planned_km, distance_km),
          distance_km = case when km > 0 then km else distance_km end,
          notes = case when coalesce(notes, '') = '' then note else notes || ' | ' || note end
@@ -479,7 +518,8 @@ grant execute on function fleet.is_office(), fleet.actor(), fleet.company_name()
   fleet.countersign(integer, boolean, text), fleet.add_document(jsonb),
   fleet.add_fuel(jsonb), fleet.document_content(integer), fleet.dashboard(text),
   fleet.record_loaded(integer, jsonb, text), fleet.set_regular_driver(integer, integer),
-  fleet.hold_reason(integer, integer, integer, integer) to authenticated;
+  fleet.hold_reason(integer, integer, integer, integer),
+  fleet.log_trip_event(integer, text, text, text, text, double precision) to authenticated;
 revoke execute on all functions in schema fleet from anon;
 
 -- Storage: office accounts may upload and read anything in the private bucket

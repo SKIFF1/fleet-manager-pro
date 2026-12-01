@@ -33,6 +33,7 @@ from .updates import UpdateService
 from .whatsnew import show_about, show_whats_new
 from .vehicles import VehiclesTab
 from .trailers import TrailersTab
+from .trips import LiveTripsTab
 from .vault import VaultTab
 from .workshop import WorkshopTab
 
@@ -140,6 +141,7 @@ class MainWindow(QMainWindow):
                                     FROM customers c ORDER BY c.name""", cb)
         self.workshop = WorkshopTab(self.db, self.an, cb)
         self.trailers = TrailersTab(self.db, cb)
+        self.live_trips = LiveTripsTab(self.db, cb)
         self.vault = VaultTab(self.db, cb)
         self.gps = GpsTab(self.db, self.an, cb, self._sync_now)
         self.integrations = TrackingServicesTab(self.db, self.tracking, cb)
@@ -160,6 +162,8 @@ class MainWindow(QMainWindow):
             ("Dashboard", [("Dashboard", "Fleet performance over the last 30 days", self.dashboard)]),
             ("Dispatch", [
                 ("Dispatches", "Plan loads, start and complete trips", self.dispatches),
+                ("Live trips", "Trips on the road: state, delays, accidents, GPS alerts, trip sheets",
+                 self.live_trips),
                 ("Trip sheets", "Odometer, fuel and stops per trip", self.trip_sheets),
                 ("Pre-dispatch checks", "Inspection checklists and vehicle handover", self.pre_dispatch),
                 ("Customers", "Customers and their delivery locations", self.customers)]),

@@ -45,6 +45,8 @@ data class Dispatch(
     // horse / trailer asset codes and the optional co-driver
     val assetCode: String = "", val trailerId: Int? = null, val trailerCode: String = "", val trailerPlate: String = "",
     val coDriverId: Int? = null, val coDriver: String = "",
+    /** Live state on the road (DISPATCHED_EN_ROUTE, AT_CHECKPOINT_DELAYED, BREAKDOWN_HOLD, ACCIDENT_ALERT, ...). */
+    val tripState: String = "", val gatePass: String = "",
 ) {
     /** "HRS-001 · ABC 1234" */
     val unit get() = unitLabel(assetCode, reg)
@@ -60,7 +62,7 @@ data class Dispatch(
             o.str("demand_type"), o.str("requested_by"), o.str("requester_contact"), o.str("order_ref"),
             o.str("required_date"), if (!o.has("loaded_t") || o.isNull("loaded_t")) null else o.optDouble("loaded_t"),
             o.str("asset_code"), o.intOrNull("trailer_id"), o.str("trailer_code"), o.str("trailer_plate"),
-            o.intOrNull("co_driver_id"), o.str("co_driver"),
+            o.intOrNull("co_driver_id"), o.str("co_driver"), o.str("trip_state"), o.str("gate_pass_no"),
         )
     }
 }
@@ -184,6 +186,12 @@ class Repo(val api: Supabase) {
             JSONObject().put("line_no", no).put("loaded_qty", qty).put("loaded_weight_t", t)
         })
         api.rpc("record_loaded", JSONObject().put("p_id", dispatchId).put("p_lines", lines).put("p_at", now()))
+    }
+
+    /** Checkpoint, delay, breakdown, accident (starts the 24-hour report clock), arrival, return... */
+    suspend fun logTripEvent(dispatchId: Int, type: String, location: String, details: String, delayMins: Double) {
+        api.rpc("log_trip_event", JSONObject().put("p_id", dispatchId).put("p_type", type).put("p_at", now())
+            .put("p_location", location).put("p_details", details).put("p_delay_mins", delayMins))
     }
 
     suspend fun setRegularDriver(vehicleId: Int, driverId: Int?) {

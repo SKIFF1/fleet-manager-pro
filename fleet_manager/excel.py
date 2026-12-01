@@ -21,6 +21,7 @@ THIN = Border(bottom=Side(style="thin", color="B8C4CF"))
 TONES = {"Good": "15803D", "Delivered": "15803D", "Watch": "B45309", "DUE SOON": "B45309", "Partial": "B45309",
          "Poor": "B91C1C", "OVERDUE": "B91C1C", "Failed": "B91C1C", "CHECK": "B91C1C",
          "Better": "15803D", "Met": "15803D", "Worse": "B91C1C", "Missed": "B91C1C", "SHORT": "B45309",
+         "Report LATE": "B91C1C", "Report OVERDUE": "B91C1C", "Report on time": "15803D",
          "PASS": "15803D", "FAIL": "B91C1C", "SUBSTITUTION": "B45309",
          "EXPIRED": "B91C1C", "ON HOLD": "B91C1C", "EXPIRING SOON": "B45309", "Valid": "15803D",
          "OVER": "B45309"}
@@ -37,6 +38,8 @@ TAB_NAMES = {
     "KPI scorecard (my KPIs)": "My KPIs",
     "Trailer coupling history (swaps)": "Trailer couplings",
     "Plan vs actual resources (substitutions)": "Substitutions",
+    "Planned vs actual trips (variance)": "Planned vs Actual Trips",
+    "Incidents & violations": "Incidents & Violations",
     "Gate recheck results (6 checks)": "Gate rechecks",
     "Truck & trailer documents (vault)": "Truck & Trailer Docs",
     "Driver compliance documents (vault)": "Driver Compliance",

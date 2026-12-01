@@ -121,6 +121,7 @@ def _seed(db: Database) -> None:
     _assets(db, vids, dids)
     _vault(db, rnd)
     _releases(db, rnd)
+    _trip_events(db, rnd)
     for i, n in enumerate(["tendai", "farai", "blessing", "tatenda"]):
         db.x("UPDATE drivers SET email=? WHERE id=?", (f"{n}@drivers.example.com", dids[i]))
     fills = db.q("SELECT f.id, f.date, f.litres, f.cost, f.station, v.reg FROM fuel_logs f "
@@ -305,6 +306,76 @@ def _releases(db: Database, rnd: random.Random) -> None:
         if open_trip:
             db.x("UPDATE trailers SET pouch_status='ISSUED_TO_DRIVER', pouch_dispatch_id=? WHERE id=?",
                  (open_trip["id"], t["id"]))
+
+
+def _trip_events(db: Database, rnd: random.Random) -> None:
+    """Trip history: departures, border / checkpoint delays, breakdowns, an accident with its 24-hour report clock,
+    arrivals, returns and closed post-trip sheets with the custody locks; two trips wait for their trip sheet."""
+    from datetime import datetime as dt
+    now = dt.now()
+
+    def ev(did: int, kind: str, at: dt, **kw: object) -> None:
+        due = (at + timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S") if kind == "ACCIDENT" else None
+        db.x("""INSERT INTO trip_events (dispatch_id, event_type, at, location, details, delay_mins, report_due_at,
+                report_filed_at, reported_by) VALUES (?,?,?,?,?,?,?,?,'Ops desk')""",
+             (did, kind, at.strftime("%Y-%m-%d %H:%M:%S"), kw.get("location", ""), kw.get("details", ""),
+              kw.get("delay", 0), due, kw.get("filed")))
+
+    borders = ["Kasumbalesa border", "Likasi weighbridge", "Kolwezi checkpoint", "Plumtree border", "Beitbridge"]
+    trips = db.q("SELECT * FROM dispatches WHERE status IN ('In transit', 'Completed') ORDER BY date, id")
+    completed = [d for d in trips if d["status"] == "Completed"]
+    pending = {d["id"] for d in completed[-2:]}  # the two most recent wait for their trip sheet
+    for i, d in enumerate(trips):
+        dep = dt.fromisoformat(d["date"] + " 06:00:00") + timedelta(minutes=rnd.choice((0, 5, 10, 20, 45)))
+        hours = max((d["distance_km"] or 100) / 2 / 55, 1.0)
+        ev(d["id"], "DEPARTED", dep)
+        delay = 0
+        if rnd.random() < 0.45:
+            delay = rnd.choice((30, 45, 90, 150, 240))
+            ev(d["id"], "CHECKPOINT", dep + timedelta(hours=hours / 2), location=rnd.choice(borders), delay=delay)
+        if rnd.random() < 0.06:
+            ev(d["id"], "BREAKDOWN", dep + timedelta(hours=hours * 0.7), location="on the road", details="tyre burst",
+               delay=180)
+            delay += 180
+        if d["status"] == "In transit":
+            state = "DISPATCHED_EN_ROUTE"
+            if i % 5 == 0:
+                ev(d["id"], "DELAY", now - timedelta(hours=1), location=rnd.choice(borders), delay=60, details="queue")
+                state = "AT_CHECKPOINT_DELAYED"
+            db.x("UPDATE dispatches SET trip_state=?, trip_state_at=? WHERE id=?",
+                 (state, (now - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S"), d["id"]))
+            continue
+        arrive = dep + timedelta(hours=hours) + timedelta(minutes=delay)
+        ev(d["id"], "ARRIVED_DESTINATION", arrive)
+        back = arrive + timedelta(hours=hours + 2)
+        if i in (7, 29):  # accidents: one report filed on time, one late
+            acc = dep + timedelta(hours=hours * 0.4)
+            filed = acc + timedelta(hours=10 if i == 7 else 30)
+            ev(d["id"], "ACCIDENT", acc, location="Likasi road", details="minor collision, no injuries",
+               filed=filed.strftime("%Y-%m-%d %H:%M:%S"))
+            ev(d["id"], "ACCIDENT_REPORT_FILED", filed)
+        ev(d["id"], "RETURNED_BASE", back)
+        closed = d["id"] not in pending
+        km = d["distance_km"] or 0
+        db.x("""UPDATE trip_sheets SET actual_departure_at=?, actual_arrival_destination_at=?, actual_return_to_base_at=?,
+                total_checkpoint_delay_mins=?, total_loading_unloading_mins=?, actual_fuel_issued_l=fuel_litres,
+                post_trip_refuel_l=0, actual_payload_t=?, waybill_number=?, delivery_note_signed=1,
+                primary_driver_km=?, co_driver_km=?, primary_driver_hours=?, co_driver_hours=?, keys_returned=?,
+                pouch_returned_to_safe=?, logbook_verified=?, closed_by=?, closed_at=? WHERE dispatch_id=?""",
+             (dep.strftime("%Y-%m-%d %H:%M:%S"), arrive.strftime("%Y-%m-%d %H:%M:%S"), back.strftime("%Y-%m-%d %H:%M:%S"),
+              delay, rnd.choice((60, 90, 120)), d["loaded_t"] if d["loaded_t"] is not None else d["tonnage"],
+              f"WB-{50000 + d['id']}", km / 2 if d["co_driver_id"] else km, km / 2 if d["co_driver_id"] else 0,
+              round(hours, 1), round(hours, 1) if d["co_driver_id"] else 0, int(closed), int(closed and bool(d["trailer_id"])),
+              int(closed), "Ops desk" if closed else "", back.strftime("%Y-%m-%d %H:%M:%S") if closed else None, d["id"]))
+        db.x("UPDATE dispatches SET trip_state=?, trip_state_at=? WHERE id=?",
+             ("CLOSED_RECONCILED" if closed else "RETURNED_PENDING_TRIPSHEET", back.strftime("%Y-%m-%d %H:%M:%S"), d["id"]))
+    # an accident on the road right now: the report clock is running
+    on_road = [d for d in trips if d["status"] == "In transit"]
+    if on_road:
+        d = on_road[0]
+        ev(d["id"], "ACCIDENT", now - timedelta(hours=17), location="Kolwezi road", details="side-swiped by a bus")
+        db.x("UPDATE dispatches SET trip_state='ACCIDENT_ALERT', trip_state_at=? WHERE id=?",
+             ((now - timedelta(hours=17)).strftime("%Y-%m-%d %H:%M:%S"), d["id"]))
 
 
 def _receipt_pdf(f: dict) -> bytes:

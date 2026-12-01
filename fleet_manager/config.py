@@ -76,6 +76,8 @@ TONES = {
     "Verified": "ok", "OK": "ok",
     "In workshop": "warn", "Idle": "warn", "DUE SOON": "warn", "Planned": "blue", "In transit": "blue",
     "Open": "blue", "Due soon": "warn", "In progress": "blue", "Waiting parts": "warn", "Done": "ok",
+    "DISPATCHED_EN_ROUTE": "blue", "AT_CHECKPOINT_DELAYED": "warn", "BREAKDOWN_HOLD": "bad", "ACCIDENT_ALERT": "bad",
+    "RETURNED_PENDING_TRIPSHEET": "warn", "CLOSED_RECONCILED": "ok",
     "PASS": "ok", "FAIL": "bad", "ISSUED_TO_DRIVER": "warn", "DISPATCH_SAFE": "ok",
     "Met": "ok", "Missed": "bad", "Urgent": "bad", "High": "warn", "ON HOLD": "bad", "EVAL OVERDUE": "bad",
     "EXPIRED": "bad", "EXPIRING SOON": "warn", "Valid": "ok", "Archived": "idle", "No expiry": "ok", "Not checked": "idle", "N/A": "idle",
@@ -343,6 +345,12 @@ CREATE TABLE IF NOT EXISTS dispatch_verifications (
   id INTEGER PRIMARY KEY, dispatch_id INTEGER NOT NULL REFERENCES dispatches(id) ON DELETE CASCADE,
   run_no INTEGER NOT NULL DEFAULT 1, stage TEXT DEFAULT 'RELEASE', check_no INTEGER NOT NULL, check_name TEXT NOT NULL,
   result TEXT NOT NULL, detail TEXT DEFAULT '', checked_by TEXT DEFAULT '', checked_at TEXT);
+CREATE TABLE IF NOT EXISTS trip_events (
+  id INTEGER PRIMARY KEY, dispatch_id INTEGER NOT NULL REFERENCES dispatches(id) ON DELETE CASCADE,
+  event_type TEXT NOT NULL, at TEXT NOT NULL, location TEXT DEFAULT '', details TEXT DEFAULT '',
+  delay_mins REAL DEFAULT 0, from_driver_id INTEGER REFERENCES drivers(id) ON DELETE SET NULL,
+  to_driver_id INTEGER REFERENCES drivers(id) ON DELETE SET NULL, report_due_at TEXT, report_filed_at TEXT,
+  document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL, reported_by TEXT DEFAULT '', source TEXT DEFAULT 'Office');
 CREATE TABLE IF NOT EXISTS pouch_custody (
   id INTEGER PRIMARY KEY, trailer_id INTEGER NOT NULL REFERENCES trailers(id) ON DELETE CASCADE,
   dispatch_id INTEGER REFERENCES dispatches(id) ON DELETE SET NULL, status TEXT NOT NULL, at TEXT NOT NULL,
@@ -366,5 +374,6 @@ CREATE INDEX IF NOT EXISTS idx_updates ON vehicle_updates(vehicle_id, ts);
 CREATE INDEX IF NOT EXISTS idx_docs ON documents(entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS idx_lines ON dispatch_lines(dispatch_id);
 CREATE INDEX IF NOT EXISTS idx_stops ON dispatch_stops(dispatch_id);
+CREATE INDEX IF NOT EXISTS idx_trip_events ON trip_events(dispatch_id, at);
 CREATE INDEX IF NOT EXISTS idx_vault_owner ON compliance_documents(owner_type, owner_id, doc_code, status);
 """

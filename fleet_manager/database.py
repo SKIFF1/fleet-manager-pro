@@ -162,10 +162,22 @@ class Database:
                        ("planned_driver_id", "INTEGER REFERENCES drivers(id) ON DELETE SET NULL"),
                        ("planned_co_driver_id", "INTEGER REFERENCES drivers(id) ON DELETE SET NULL"),
                        ("substitution_reason", "TEXT DEFAULT ''"), ("substitution_note", "TEXT DEFAULT ''"),
-                       ("released_at", "TEXT"), ("released_by", "TEXT DEFAULT ''"), ("gate_pass_no", "TEXT")),
+                       ("released_at", "TEXT"), ("released_by", "TEXT DEFAULT ''"), ("gate_pass_no", "TEXT"),
+                       ("trip_state", "TEXT DEFAULT ''"), ("trip_state_at", "TEXT")),
         "fuel_logs": (("driver_id", "INTEGER REFERENCES drivers(id)"), ("source", "TEXT DEFAULT 'Office'"),
                       ("external_id", "TEXT")),
-        "trip_sheets": (("source", "TEXT DEFAULT 'Office'"), ("external_id", "TEXT")),
+        "trip_sheets": (("source", "TEXT DEFAULT 'Office'"), ("external_id", "TEXT"),
+                        # post-trip sheet (closes the trip with custody locks)
+                        ("actual_departure_at", "TEXT"), ("actual_arrival_destination_at", "TEXT"),
+                        ("actual_return_to_base_at", "TEXT"), ("total_checkpoint_delay_mins", "REAL DEFAULT 0"),
+                        ("total_loading_unloading_mins", "REAL DEFAULT 0"), ("actual_fuel_issued_l", "REAL DEFAULT 0"),
+                        ("post_trip_refuel_l", "REAL DEFAULT 0"), ("actual_payload_t", "REAL"),
+                        ("waybill_number", "TEXT DEFAULT ''"), ("delivery_note_signed", "INTEGER DEFAULT 0"),
+                        ("primary_driver_km", "REAL DEFAULT 0"), ("primary_driver_hours", "REAL DEFAULT 0"),
+                        ("co_driver_km", "REAL DEFAULT 0"), ("co_driver_hours", "REAL DEFAULT 0"),
+                        ("keys_returned", "INTEGER DEFAULT 0"), ("pouch_returned_to_safe", "INTEGER DEFAULT 0"),
+                        ("logbook_verified", "INTEGER DEFAULT 0"), ("closed_by", "TEXT DEFAULT ''"),
+                        ("closed_at", "TEXT")),
         "gps_points": (("source", "TEXT DEFAULT ''"),),
         "documents": (("storage_path", "TEXT"), ("sha256", "TEXT DEFAULT ''")),
         "dispatch_lines": (("stop_no", "INTEGER DEFAULT 1"), ("delivered_qty", "REAL"), ("loaded_qty", "REAL"),
@@ -314,7 +326,7 @@ COPY_ORDER = ("app_settings", "users", "tracking_providers", "drivers", "vehicle
               "fuel_logs", "service_logs", "gps_points", "tracking_devices", "vehicle_updates", "trip_sheets",
               "trip_activities", "driver_training", "dispatch_checks", "dispatch_handover", "documents",
               "mobile_imports", "driver_assignments", "work_orders", "trailer_couplings",
-              "compliance_documents", "dispatch_verifications", "pouch_custody")
+              "compliance_documents", "dispatch_verifications", "pouch_custody", "trip_events")
 
 
 def copy_database(src: Database, dst: Database, progress: Any = None) -> dict[str, int]:

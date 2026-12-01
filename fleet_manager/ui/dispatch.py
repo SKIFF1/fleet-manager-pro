@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdi
                                QHeaderView, QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .. import assets, planning, vault, verifier
+from .. import assets, planning, trips, vault, verifier
 from ..config import CURRENCY, DEMAND_TYPES, PRODUCT_LINES, UNITS
 from ..database import Database, IntegrityError, Row, haversine_km
 from ..records import _dispatch_ref
@@ -662,10 +662,11 @@ class CompleteTripDialog(QDialog):
         note = ("Delivered in full. " if full else "Delivery exception. ") + self.notes.text().strip()
         with self.db.transaction():
             self.db.exec("""UPDATE dispatches SET status='Completed', completed_at=?, completed_by=?,
+                            trip_state='RETURNED_PENDING_TRIPSHEET', trip_state_at=?,
                             planned_km=COALESCE(planned_km, distance_km),
                             distance_km=CASE WHEN ? > 0 THEN ? ELSE distance_km END,
                             notes=CASE WHEN COALESCE(notes,'')='' THEN ? ELSE notes || ' | ' || ? END WHERE id=?""",
-                         (when, self.db.actor(), km, km, note, note, d["id"]))
+                         (when, self.db.actor(), when, km, km, note, note, d["id"]))
             sheet = self.db.one("SELECT id FROM trip_sheets WHERE dispatch_id=? ORDER BY id DESC LIMIT 1", (d["id"],))
             vals = (d["vehicle_id"], d["driver_id"], day, start, end, self.fuel_l.value(), self.fuel_cost.value(),
                     gps_km, variance, note)
@@ -1116,6 +1117,7 @@ class DispatchesTab(QWidget):
         if loaded is not None:
             planning.record_loaded(self.db, d["id"], loaded, now)
         self.db.x("UPDATE dispatches SET status='In transit', started_at=? WHERE id=?", (now, d["id"]))
+        trips.log(self.db, d["id"], "DEPARTED", details=f"gate pass {gate}", when=now)
         if actual.get("trailer_id"):  # the trailer that leaves is the one coupled; a different one is a recorded swap
             try:
                 assets.couple(self.db, actual["trailer_id"], actual["vehicle_id"], dispatch_id=d["id"],
@@ -1144,3 +1146,8 @@ class DispatchesTab(QWidget):
         if d and d["status"] == "In transit":
             if CompleteTripDialog(self.db, d, self).exec() == QDialog.DialogCode.Accepted:
                 self.on_change()
+                from .trips import PostTripSheetDialog  # close it now, or later from Live trips
+                if QMessageBox.question(self, "Post-trip sheet", f"{d['ref']} is back. Fill in the post-trip sheet "
+                                        "and custody closeout now?") == QMessageBox.StandardButton.Yes:
+                    if PostTripSheetDialog(self.db, d["id"], self).exec() == QDialog.DialogCode.Accepted:
+                        self.on_change()
