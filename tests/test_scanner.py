@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))  # text needs fonts
 from PySide6.QtCore import QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPolygonF, QTransform  # noqa: E402
 
@@ -57,6 +58,8 @@ def test_page_found_and_straightened():
     g = scanner.to_gray(out)
     assert np.percentile(g, 50) > 200  # paper white after clean-up, shadow gone
     assert scanner.find_page(scanner.to_gray(certificate())) is None  # already a flat page
+    blank = scanner.from_gray(np.full((60, 80), 200, dtype=np.uint8))  # covered lens / blank sheet: no crash
+    assert scanner.find_page(scanner.to_gray(blank)) is None and scanner.process(blank)[0].width() == 80
 
 
 def test_suggestions_from_text():
@@ -68,6 +71,7 @@ def test_suggestions_from_text():
     assert scanner.suggest(text, ["HRS-001"])["numbers"][0] == "HRS-001"
     assert scanner.matches_in(text, ["SON-482913", "XYZ-1", "ABC1234"]) == {"SON-482913": "SON-482913",
                                                                                "ABC1234": "ABC1234"}
+    assert "HRS-001" in scanner.matches_in("Vehicule: HRS-OOI", ["HRS-001"])  # OCR misread 0 as O
 
 
 @pytest.mark.skipif(not scanner.ocr_available(), reason="Windows OCR not available here")

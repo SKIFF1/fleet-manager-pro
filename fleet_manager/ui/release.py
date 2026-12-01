@@ -147,6 +147,8 @@ class RecheckDialog(QDialog):
         bar.addWidget(label(f"Serial match mode: {self.mode.replace('_', ' ').lower()} · required attachments: "
                             + ", ".join(t for t in TRIP_ATTACHMENTS if actual.get("trailer_id")
                                         or t != "Trailer pairing confirmation"), "muted"), 1)
+        bar.addWidget(button("Scan documents...", self._scan, "", "Scan or photograph a document: every vault "
+                             "number found in it is filled in"))
         bar.addWidget(button("Attach trip document...", self._attach, "ghost"))
         bar.addWidget(button("Run the 6 checks", self.run, "primary"))
         body = QWidget()
@@ -180,6 +182,25 @@ class RecheckDialog(QDialog):
         ok = bool(text) and bool(it["expected"]) and verifier.serial_matches(text, it["expected"], self.mode)
         self.docs.item(row, 3).setText("" if not text else "match" if ok else "MISMATCH")
         self.ok.setVisible(False)  # anything typed after a run needs a new run
+
+    def _scan(self) -> None:
+        from .. import scanner
+        from .scan import ScanDialog
+        expected = [it["expected"] for it in self.items if it["expected"]]
+        dlg = ScanDialog(self, "Scan a document at the gate", expected)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        if not dlg.text and dlg.image is not None and scanner.ocr_available():
+            dlg.text = scanner.read_text(dlg.image)
+        hits = scanner.matches_in(dlg.text, expected, self.mode)
+        filled = 0
+        for it, e in zip(self.items, self.inputs):
+            if it["expected"] in hits and not e.text():
+                e.setText(hits[it["expected"]] if verifier.serial_matches(hits[it["expected"]], it["expected"], self.mode)
+                          else it["expected"])
+                filled += 1
+        QMessageBox.information(self, "Gate recheck", f"{filled} document number(s) found in the scan and filled in."
+                                if filled else "No vault document number was found in this scan: type the numbers in.")
 
     def _attach(self) -> None:
         from .documents import upload

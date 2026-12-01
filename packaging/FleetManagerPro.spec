@@ -4,6 +4,7 @@
 import re
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_submodules
 from PyInstaller.utils.win32.versioninfo import (FixedFileInfo, StringFileInfo, StringStruct, StringTable,
                                                  VarFileInfo, VarStruct, VSVersionInfo)
 
@@ -39,9 +40,11 @@ a = Analysis(
         (str(ROOT / "CHANGELOG.md"), "."),
         (str(ROOT / "supabase"), "supabase"),
     ],
-    hiddenimports=["psycopg_binary", "PySide6.QtPrintSupport", "PySide6.QtPdf"],
-    excludes=["tkinter", "numpy", "yaml", "IPython", "matplotlib", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore",
-              "PySide6.QtQuick", "PySide6.QtQml", "PySide6.QtMultimedia", "PySide6.QtCharts",
+    # numpy (scan clean-up), QtMultimedia (webcam) and the Windows OCR bindings (winrt) are used by scanning
+    hiddenimports=["psycopg_binary", "PySide6.QtPrintSupport", "PySide6.QtPdf", "PySide6.QtMultimedia",
+                   "PySide6.QtMultimediaWidgets", "numpy", *collect_submodules("winrt")],
+    excludes=["tkinter", "yaml", "IPython", "matplotlib", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore",
+              "PySide6.QtQuick", "PySide6.QtQml", "PySide6.QtCharts",
               "PySide6.QtDataVisualization", "PySide6.QtBluetooth", "PySide6.QtSensors", "PySide6.QtSerialPort"],
     noarchive=False,
 )

@@ -92,6 +92,8 @@ def _otsu(a: np.ndarray) -> int:
     w1 = total - w0
     with np.errstate(divide="ignore", invalid="ignore"):
         between = (mt * w0 / total - m) ** 2 / (w0 * w1)
+    if np.all(np.isnan(between)):  # one grey level only (blank or covered picture)
+        return int(a.ravel()[0]) if a.size else 128
     return int(np.nanargmax(between))
 
 
@@ -100,6 +102,8 @@ def find_page(gray: np.ndarray) -> Corners | None:
     h, w = gray.shape
     step = max(1, max(h, w) // 400)
     small = gray[::step, ::step]
+    if small.size == 0 or int(small.max()) - int(small.min()) < 20:  # no contrast: nothing to find
+        return None
     mask = small > _otsu(small)
     if mask.mean() > 0.92 or mask.mean() < 0.15:  # the page fills the photo, or nothing page-like
         return None
@@ -257,17 +261,29 @@ def suggest(text: str, expected_numbers: list[str] | None = None) -> dict[str, o
     return {"numbers": numbers[:8], "expiry": expiry, "issue": issue if issue != expiry else None, "dates": dates}
 
 
+OCR_LOOKALIKES = str.maketrans({"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "|": "1"})
+
+
+def lookalike(text: str) -> str:
+    """Letters OCR confuses with digits read as those digits (HRS-OOI and HRS-001 compare equal)."""
+    from .verifier import norm
+    return norm(text).translate(OCR_LOOKALIKES)
+
+
 def matches_in(text: str, expected: list[str], mode: str = "EXACT") -> dict[str, str]:
-    """Which expected document numbers appear in the OCR text: {expected: number as read}."""
-    from .verifier import norm, serial_matches
+    """Which expected document numbers appear in the OCR text: {expected: number as read}. OCR look-alikes
+    (O / 0, I / L / 1) count as the same character, so a misread 0 does not hide a matching document."""
+    from .verifier import norm
     out = {}
     tokens = [m.group(0) for m in NUMBER.finditer(text.upper())]
-    joined = norm(text)
+    joined = lookalike(text)
     for exp in expected:
         if not exp:
             continue
-        hit = next((t for t in tokens if serial_matches(t, exp, mode)), None)
-        if hit is None and norm(exp) and norm(exp) in joined:  # number split over spaces by the OCR
+        want = lookalike(exp)
+        hit = next((t for t in tokens if (lookalike(t)[-6:] == want[-6:] if mode == "LAST_6" else lookalike(t) == want)),
+                   None)
+        if hit is None and want and want in joined:  # number split over spaces by the OCR
             hit = exp
         if hit:
             out[exp] = hit

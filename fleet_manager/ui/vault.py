@@ -54,13 +54,18 @@ class VaultDocDialog(QDialog):
         self.current = label("", "muted")
         self.current.setWordWrap(True)
         pick = button("Choose file...", self._choose, "ghost")
+        scan = button("Scan / photo...", self._scan, "", "Webcam or photo: straightened, cleaned, number and dates read")
         frow = QHBoxLayout()
         frow.addWidget(self.file, 1)
         frow.addWidget(pick)
+        frow.addWidget(scan)
+        self.suggested = label("", "muted")
+        self.suggested.setWordWrap(True)
+        self._scan_bytes: bytes | None = None
         form = QFormLayout()
         form.setVerticalSpacing(9)
         for text, w in (("Owner type", self.kind), ("Owner *", self.owner), ("Document *", self.doc),
-                        ("", self.current), ("Number *", self.number), ("Issue date", self.issue),
+                        ("", self.current), ("Number *", self.number), ("", self.suggested), ("Issue date", self.issue),
                         ("", self.has_issue), ("Expiry date", self.expiry), ("File *", frow), ("", self.scanned),
                         ("Notes", self.notes)):
             form.addRow(text, w) if not isinstance(w, QHBoxLayout) else form.addRow(text, w)
@@ -114,6 +119,26 @@ class VaultDocDialog(QDialog):
                              + (f" · expires {cur['expiry_date']}" if cur["expiry_date"] else "")
                              + " → this becomes version " + str(cur["version"] + 1) if cur else "No current version.")
 
+    def _scan(self) -> None:
+        from PySide6.QtCore import QDate
+        from .scan import ScanDialog
+        dlg = ScanDialog(self, "Scan " + (self.doc.currentText() or "document"))
+        if dlg.exec() != QDialog.DialogCode.Accepted or dlg.image is None:
+            return
+        self._scan_bytes, self._path = dlg.jpeg(), None
+        self.file.setText("scan.jpg (cleaned scan)")
+        self.scanned.setChecked(True)
+        f = dlg.found
+        if f["numbers"] and not self.number.text().strip():
+            self.number.setText(str(f["numbers"][0]))
+        for w, key in ((self.expiry, "expiry"), (self.issue, "issue")):
+            if f.get(key):
+                w.setDate(QDate.fromString(str(f[key]), "yyyy-MM-dd"))
+        if f["numbers"] or f.get("expiry"):
+            self.suggested.setText("Filled in from the scan (OCR): check the number and dates against the document. "
+                                   + ("Other numbers seen: " + ", ".join(map(str, f["numbers"][1:5])) if len(f["numbers"]) > 1
+                                      else ""))
+
     def _choose(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Choose the scan", "", "Documents (*.pdf *.jpg *.jpeg *.png)")
         if path:
@@ -121,14 +146,14 @@ class VaultDocDialog(QDialog):
             if p.stat().st_size > MAX_UPLOAD_MB * 1024 * 1024:
                 QMessageBox.warning(self, "File", f"The file is larger than {MAX_UPLOAD_MB} MB.")
                 return
-            self._path = p
+            self._path, self._scan_bytes = p, None
             self.file.setText(p.name)
 
     def _save(self) -> None:
         if self.owner.currentData() is None:
             QMessageBox.warning(self, "Vault", "Choose the owner.")
             return
-        if not self._path:
+        if not self._path and not self._scan_bytes:
             QMessageBox.warning(self, "Vault", "Attach the scan or file of the document.")
             return
         t = vault.BY_CODE[self.doc.currentData()]
@@ -138,7 +163,8 @@ class VaultDocDialog(QDialog):
                 document_number=self.number.text(),
                 expiry_date=self.expiry.date().toString("yyyy-MM-dd") if t.expires else None,
                 issue_date=self.issue.date().toString("yyyy-MM-dd") if self.has_issue.isChecked() else None,
-                data=self._path.read_bytes(), filename=self._path.name,
+                data=self._scan_bytes if self._scan_bytes else self._path.read_bytes(),
+                filename=f"{t.code.lower()}_scan.jpg" if self._scan_bytes else self._path.name,
                 capture_mode="SCAN" if self.scanned.isChecked() else "FILE_UPLOAD", notes=self.notes.text().strip())
         except (vault.VaultError, OSError) as exc:
             QMessageBox.warning(self, "Vault", str(exc))

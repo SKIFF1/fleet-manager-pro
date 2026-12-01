@@ -77,6 +77,10 @@ def smoke_test(report: str) -> int:
         lines.append("psycopg ok")
         __import__("openpyxl")  # Excel export must be bundled too
         lines.append("openpyxl ok")
+        from . import scanner  # scanning: numpy clean-up, webcam, Windows OCR (OCR depends on the PC)
+        from PySide6.QtMultimedia import QMediaDevices  # noqa: F401
+        out, _ = scanner.process(scanner.from_gray(__import__("numpy").full((60, 80), 200, dtype="uint8")))
+        lines.append(f"scanner ok ({out.width()}x{out.height()}), OCR {'available' if scanner.ocr_available() else 'missing'}")
         from .android_access import MGMT_SQL_FILE, SQL_FILE  # data files the exe needs at run time
         from .ui.whatsnew import CHANGELOG
         for needed in (SQL_FILE, MGMT_SQL_FILE, ICON, CHANGELOG):
