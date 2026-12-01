@@ -344,7 +344,8 @@ CREATE TABLE IF NOT EXISTS compliance_documents (
 CREATE TABLE IF NOT EXISTS dispatch_verifications (
   id INTEGER PRIMARY KEY, dispatch_id INTEGER NOT NULL REFERENCES dispatches(id) ON DELETE CASCADE,
   run_no INTEGER NOT NULL DEFAULT 1, stage TEXT DEFAULT 'RELEASE', check_no INTEGER NOT NULL, check_name TEXT NOT NULL,
-  result TEXT NOT NULL, detail TEXT DEFAULT '', checked_by TEXT DEFAULT '', checked_at TEXT);
+  result TEXT NOT NULL, detail TEXT DEFAULT '', checked_by TEXT DEFAULT '', checked_at TEXT,
+  actual_json TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS trip_events (
   id INTEGER PRIMARY KEY, dispatch_id INTEGER NOT NULL REFERENCES dispatches(id) ON DELETE CASCADE,
   event_type TEXT NOT NULL, at TEXT NOT NULL, location TEXT DEFAULT '', details TEXT DEFAULT '',

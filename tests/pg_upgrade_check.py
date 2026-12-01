@@ -176,6 +176,56 @@ def new(dsn: str) -> None:
     except Exception:  # noqa: BLE001  permission denied, as intended
         pass
 
+    step("phone gate recheck and release (server-side 6 checks)")
+    pid = db.x("""INSERT INTO dispatches (ref, date, vehicle_id, trailer_id, driver_id, status, tonnage)
+                  VALUES ('PG-GATE-1', ?, ?, ?, ?, 'Planned', 18)""", (date.today().isoformat(), horse, tid, driver))
+    db.x("UPDATE trailers SET pouch_status='DISPATCH_SAFE', pouch_dispatch_id=NULL WHERE id=?", (tid,))
+    for kind in ("Trailer pairing confirmation", "Waybill / loading manifest", "HOD request", "Off-site authorization"):
+        documents.add_bytes(db, (kind + " 2").encode(), f"{kind}.pdf", kind, "dispatch", pid)
+    items = as_phone("SELECT fleet.recheck_items(%s, %s, %s, NULL) AS j", (horse, tid, driver))[0]["j"]
+    assert items and all("expected" not in i and "document_number" not in i for i in items), items
+    numbers = {i["key"]: db.one("SELECT document_number FROM compliance_documents WHERE owner_type=? AND owner_id=? "
+                                "AND doc_code=? AND status='ACTIVE'", (i["owner_type"], i["owner_id"], i["doc_code"]))
+               ["document_number"] for i in items}
+    first_key = items[0]["key"]
+    scanned = as_phone("SELECT fleet.match_scan(%s::jsonb, %s) AS j",
+                       (json.dumps(items), "POLICE " + numbers[first_key].replace("0", "O")))[0]["j"]
+    assert scanned == {first_key: numbers[first_key]}, scanned
+    actual = {"vehicle_id": horse, "trailer_id": tid, "driver_id": driver, "co_driver_id": None}
+    at = f"{date.today()} 05:30:00"
+    wrong = {**numbers, first_key: "WRONG-1"}
+    res = as_phone("SELECT fleet.run_gate_checks(%s, %s::jsonb, %s::jsonb, %s, %s, %s, %s) AS j",
+                   (pid, json.dumps(actual), json.dumps(wrong), "PG 901", "TRL-901", "PG 901", at))[0]["j"]
+    assert [r["result"] for r in res] == ["PASS", "FAIL", "PASS", "PASS", "PASS", "PASS"], res
+    refused("SELECT fleet.release_dispatch(%s, %s::jsonb, '', '', %s)", (pid, json.dumps(actual), at), "recheck")
+    res = as_phone("SELECT fleet.run_gate_checks(%s, %s::jsonb, %s::jsonb, %s, %s, %s, %s) AS j",
+                   (pid, json.dumps(actual), json.dumps(numbers), "PG 901", "TRL-901", "PG 901", at))[0]["j"]
+    assert all(r["result"] == "PASS" for r in res), res
+    refused("SELECT fleet.release_dispatch(%s, %s::jsonb, 'BREAKDOWN', '', %s)",
+            (pid, json.dumps({**actual, "co_driver_id": driver}), at), "changed after the recheck")
+    refused("SELECT fleet.release_dispatch(%s, %s::jsonb, '', '', %s)", (pid, json.dumps(actual), at), "checklist")
+    from fleet_manager.ui.pre_dispatch import CHECKLISTS
+    for cat, its in CHECKLISTS:
+        for it in its:
+            db.x("INSERT INTO dispatch_checks (dispatch_id, category, item, status) VALUES (?,?,?,'Pass')", (pid, cat, it))
+    db.x("INSERT INTO dispatch_handover (dispatch_id, acknowledged) VALUES (?, 1)", (pid,))
+    gate = as_phone("SELECT fleet.release_dispatch(%s, %s::jsonb, '', '', %s) AS g", (pid, json.dumps(actual), at))[0]["g"]
+    row = db.one("SELECT status, trip_state, gate_pass_no FROM dispatches WHERE id=?", (pid,))
+    assert (row["status"], row["trip_state"], row["gate_pass_no"]) == ("In transit", "DISPATCHED_EN_ROUTE", gate), row
+    assert db.one("SELECT pouch_status FROM trailers WHERE id=?", (tid,))["pouch_status"] == "ISSUED_TO_DRIVER"
+
+    step("phone vault: add a version, hold follows")
+    vid = as_phone("SELECT fleet.add_vault_version(%s::jsonb) AS id", (json.dumps({
+        "owner_type": "trailer", "owner_id": tid, "doc_code": "TRAILER_INSURANCE", "document_number": "ti-phone-1",
+        "expiry_date": (date.today() - timedelta(days=2)).isoformat(), "storage_path": "office/x/scan.jpg",
+        "filename": "scan.jpg", "sha256": "ab" * 32, "size_bytes": 1234, "at": f"{date.today()} 08:00:00"}),))[0]["id"]
+    new_doc = db.one("SELECT * FROM compliance_documents WHERE id=?", (vid,))
+    assert (new_doc["status"], new_doc["capture_device"], new_doc["document_number"]) == ("ACTIVE", "MOBILE", "TI-PHONE-1")
+    hold = db.one("SELECT doc_hold FROM trailers WHERE id=?", (tid,))["doc_hold"]
+    assert hold.startswith("DOCUMENT_HOLD: Trailer insurance TI-PHONE-1 expired"), hold
+    listing = as_phone("SELECT fleet.vault_list('trailer', %s) AS j", (tid,))[0]["j"]
+    assert any(x["doc_code"] == "TRAILER_INSURANCE" and x["days_left"] == -2 for x in listing), listing
+
     step("fresh 2.8.0 install with demo data (schema fresh)")
     from fleet_manager.demo import seed_demo
     fresh = Database(dsn=dsn, schema="fresh")

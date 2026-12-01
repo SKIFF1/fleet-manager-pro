@@ -81,9 +81,9 @@ def smoke_test(report: str) -> int:
         from PySide6.QtMultimedia import QMediaDevices  # noqa: F401
         out, _ = scanner.process(scanner.from_gray(__import__("numpy").full((60, 80), 200, dtype="uint8")))
         lines.append(f"scanner ok ({out.width()}x{out.height()}), OCR {'available' if scanner.ocr_available() else 'missing'}")
-        from .android_access import MGMT_SQL_FILE, SQL_FILE  # data files the exe needs at run time
+        from .android_access import GATE_SQL_FILE, MGMT_SQL_FILE, SQL_FILE  # data files the exe needs at run time
         from .ui.whatsnew import CHANGELOG
-        for needed in (SQL_FILE, MGMT_SQL_FILE, ICON, CHANGELOG):
+        for needed in (SQL_FILE, MGMT_SQL_FILE, GATE_SQL_FILE, ICON, CHANGELOG):
             if not needed.is_file():
                 raise FileNotFoundError(f"not bundled: {needed}")
         lines.append("data files ok")

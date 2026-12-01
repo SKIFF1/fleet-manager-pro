@@ -183,6 +183,7 @@ class Database:
         "dispatch_lines": (("stop_no", "INTEGER DEFAULT 1"), ("delivered_qty", "REAL"), ("loaded_qty", "REAL"),
                            ("loaded_weight_t", "REAL")),
         "dispatch_checks": (("category", "TEXT NOT NULL DEFAULT 'Operational'"),),
+        "dispatch_verifications": (("actual_json", "TEXT DEFAULT ''"),),
     }
 
     def columns(self, table: str) -> set[str]:

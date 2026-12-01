@@ -75,6 +75,13 @@ begin
       raise exception 'Complete the pre-dispatch checklist and get the driver''s countersign before starting the trip'
         using errcode = 'check_violation';
     end if;
+    -- gate recheck: the last run of the 6 checks must have passed (PC or phone)
+    if not exists (select 1 from fleet.dispatch_verifications where dispatch_id = new.id)
+       or exists (select 1 from fleet.dispatch_verifications v where v.dispatch_id = new.id and v.result = 'FAIL'
+                    and v.run_no = (select max(run_no) from fleet.dispatch_verifications where dispatch_id = new.id)) then
+      raise exception 'Run the gate recheck (6 checks) until every check passes before the trip leaves'
+        using errcode = 'check_violation';
+    end if;
     -- compliance vault: nothing on DOCUMENT_HOLD / EVALUATION_OVERDUE leaves the yard
     if fleet.hold_reason(new.vehicle_id, new.trailer_id, new.driver_id, new.co_driver_id) <> '' then
       raise exception 'On document hold: %', fleet.hold_reason(new.vehicle_id, new.trailer_id, new.driver_id,

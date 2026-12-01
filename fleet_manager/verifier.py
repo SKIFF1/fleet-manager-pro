@@ -169,9 +169,11 @@ def run_checks(db: Database, dispatch_id: int, actual: dict[str, int | None], en
 
     run_no = (db.one("SELECT COALESCE(MAX(run_no), 0) AS n FROM dispatch_verifications WHERE dispatch_id=?",
                      (dispatch_id,))["n"] or 0) + 1
+    import json
+    checked = json.dumps({k: actual.get(k) for k in ("vehicle_id", "trailer_id", "driver_id", "co_driver_id")})
     db.many("""INSERT INTO dispatch_verifications (dispatch_id, run_no, stage, check_no, check_name, result, detail,
-               checked_by, checked_at) VALUES (?,?,?,?,?,?,?,?,?)""",
-            [(dispatch_id, run_no, stage, n, CHECKS[n], r, detail, db.actor(), at) for n, r, detail in results])
+               checked_by, checked_at, actual_json) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            [(dispatch_id, run_no, stage, n, CHECKS[n], r, detail, db.actor(), at, checked) for n, r, detail in results])
     return [{"check_no": n, "check_name": CHECKS[n], "result": r, "detail": detail} for n, r, detail in results]
 
 

@@ -38,13 +38,15 @@ def username_problem(username: str) -> str | None:
 
 SQL_FILE = Path(__file__).resolve().parent / "android_api.sql"
 MGMT_SQL_FILE = Path(__file__).resolve().parent / "android_mgmt.sql"  # reports, add trucks and drivers
+GATE_SQL_FILE = Path(__file__).resolve().parent / "android_gate.sql"  # vault and gate recheck on the phone
 # driver app inbox (public.mobile_submissions + storage bucket); bundled as supabase/ next to fleet_manager/
 DRIVER_SQL_FILE = Path(__file__).resolve().parent.parent / "supabase" / "mobile_schema.sql"
 # functions added in later versions: if one is missing, "Enable Android access" must be pressed again
 LATEST = ("fleet.countersign(integer,boolean,text)", "fleet.report(text,text,text,integer)", "fleet.dispatch_gate()",
           "fleet.record_loaded(integer,jsonb,text)", "fleet.set_regular_driver(integer,integer)",
           "fleet.next_asset_code(text)", "fleet.hold_reason(integer,integer,integer,integer)",
-          "fleet.log_trip_event(integer,text,text,text,text,double precision)")
+          "fleet.log_trip_event(integer,text,text,text,text,double precision)",
+          "fleet.release_dispatch(integer,jsonb,text,text,text)")
 ROLES = ("office", "admin")
 
 
@@ -79,12 +81,31 @@ def install(db: Database) -> None:
     from .ui.pre_dispatch import CHECKLISTS  # the checklist wording lives with its screen
     values = ", ".join(f"('{c}', '{i.replace(chr(39), chr(39) * 2)}')" for c, items in CHECKLISTS for i in items)
     count = sum(len(items) for _, items in CHECKLISTS)
+    from .config import TRIP_ATTACHMENTS
+    from .verifier import CLASS_OK, DRIVER_RECHECK
+    from .vault import DOC_TYPES
+
+    def q(text: str) -> str:
+        return "'" + text.replace("'", "''") + "'"
+
+    places = {"{checklist_values}": values, "{checklist_count}": str(count),
+              "{vault_types_values}": ", ".join(
+                  f"({q(t.code)}, {q(t.owner)}, {q(t.label)}, {str(t.expires).lower()}, {str(t.required).lower()}, "
+                  f"{q(t.record_column)}, {q(t.hold)})" for t in DOC_TYPES),
+              "{driver_recheck}": ", ".join(map(q, DRIVER_RECHECK)),
+              "{class_rigid}": ", ".join(map(q, sorted(CLASS_OK["rigid"]))),
+              "{class_artic}": ", ".join(map(q, sorted(CLASS_OK["articulated"]))),
+              "{trip_attachments}": ", ".join(map(q, TRIP_ATTACHMENTS))}
+
     def fill(path: Path) -> str:
-        return path.read_text(encoding="utf-8").replace("{checklist_values}", values).replace(
-            "{checklist_count}", str(count))
+        text = path.read_text(encoding="utf-8")
+        for key, value in places.items():
+            text = text.replace(key, value)
+        return text
     with db.transaction():
         db.con.execute(fill(SQL_FILE))  # one script, no parameters: sent as a single multi-statement batch
         db.con.execute(fill(MGMT_SQL_FILE))
+        db.con.execute(fill(GATE_SQL_FILE))
         db.con.execute(DRIVER_SQL_FILE.read_text(encoding="utf-8"))
 
 
