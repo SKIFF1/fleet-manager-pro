@@ -1,5 +1,5 @@
 """Work orders: defects, service due, truck status, completion into the service history, KPIs and targets."""
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 
 import pytest
 
@@ -72,7 +72,9 @@ def test_kpis_and_scorecard(db):
     assert (k["Jobs opened"], k["Jobs done"], k["Open now"], k["Overdue now"]) == (3, 2, 1, 1)
     assert k["Jobs done on time %"] == 50 and k["Services on time %"] == 0
     assert k["Longest off-road days"] == 4.0 and k["Downtime days"] == 4.0
-    assert 79.0 < k["Fleet availability %"] <= 80.0  # 4 of 20 truck-days (today counts up to now)
+    # 2 trucks, 96 off-road hours; the period runs from 9 days ago to now (today counts only up to now)
+    hours = (datetime.now() - datetime.combine(today - timedelta(days=9), time())).total_seconds() / 3600
+    assert k["Fleet availability %"] == pytest.approx((1 - 96 / (2 * hours)) * 100, abs=0.2)
     assert k["Workshop cost"] == 350
     workshop.set_targets(db, {"wo_target_max_days": 5})
     card = {r["KPI"]: r["Status"] for r in workshop.scorecard(db, (today - timedelta(days=9)).isoformat(),
