@@ -73,7 +73,6 @@ def new(dsn: str) -> None:
     planning.set_regular_driver(db, horse, driver)
 
     step("compliance vault: versions, holds")
-    archived_before = db.one("SELECT COUNT(*) AS n FROM compliance_documents WHERE status='EXPIRED_ARCHIVED'")["n"]
     db.x("UPDATE drivers SET licence_class='CE' WHERE id=?", (driver,))
     for owner_type, oid in (("vehicle", horse), ("trailer", tid), ("driver", driver)):
         for dt in vault.types_for(owner_type):
@@ -81,6 +80,7 @@ def new(dsn: str) -> None:
                 vault.add_version(db, owner_type, oid, dt.code, document_number=f"{dt.code[:4]}-{oid}-123456",
                                   expiry_date=(date.today() + timedelta(days=300)).isoformat() if dt.expires else None,
                                   data=b"scan", filename="scan.pdf")
+    archived_before = db.one("SELECT COUNT(*) AS n FROM compliance_documents WHERE status='EXPIRED_ARCHIVED'")["n"]
     vault.add_version(db, "vehicle", horse, "INSURANCE_SONAS", document_number="SON-RENEW-1",
                       expiry_date=(date.today() + timedelta(days=500)).isoformat(), data=b"scan2", filename="r.pdf")
     archived = db.one("SELECT COUNT(*) AS n FROM compliance_documents WHERE status='EXPIRED_ARCHIVED'")["n"]
