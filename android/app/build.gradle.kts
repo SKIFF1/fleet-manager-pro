@@ -74,4 +74,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
     implementation("com.google.zxing:core:3.4.1")  // QR decoding for "Connect a phone"
+    // document scanning: Google's scanner (edges, perspective, clean-up) and on-device text recognition
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0-beta1")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }

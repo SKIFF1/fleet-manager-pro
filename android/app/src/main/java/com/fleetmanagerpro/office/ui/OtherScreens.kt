@@ -218,6 +218,18 @@ private fun FuelDialog(model: AppModel, onClose: () -> Unit) {
 
 @Composable
 fun DocumentsScreen(model: AppModel) {
+    var vault by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(12.dp, 8.dp, 12.dp, 0.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(!vault, { vault = false }, label = { Text("Files") })
+            FilterChip(vault, { vault = true }, label = { Text("Compliance vault") })
+        }
+        if (vault) VaultScreen(model) else FilesScreen(model)
+    }
+}
+
+@Composable
+private fun FilesScreen(model: AppModel) {
     var uploading by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     var type by remember { mutableStateOf<String?>(null) }

@@ -78,6 +78,7 @@ fun DispatchesScreen(model: AppModel) {
     var selected by remember { mutableStateOf<Int?>(null) }
     var editing by remember { mutableStateOf<Int?>(null) }        // NEW or a dispatch id
     var checklistFor by remember { mutableStateOf<Int?>(null) }
+    var releasing by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(DispatchNav.newDispatch) {
         if (DispatchNav.newDispatch) {
             editing = NEW
@@ -95,6 +96,15 @@ fun DispatchesScreen(model: AppModel) {
         ChecklistScreen(model, id) { checklistFor = null }
         return
     }
+    releasing?.let { id ->
+        val st = rememberLoad(model, "release-${id}") { model.repo.dispatch(id) to model.repo.lines(id) }
+        val (d, lines) = st.data ?: run {
+            Column(Modifier.padding(14.dp)) { ErrorText(st.error); if (st.loading) Loading() }
+            return
+        }
+        ReleaseScreen(model, d, lines) { releasing = null }
+        return
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val twoPane = maxWidth >= 840.dp
         if (twoPane) {
@@ -106,7 +116,7 @@ fun DispatchesScreen(model: AppModel) {
                 Box(Modifier.weight(0.58f).fillMaxHeight()) {
                     val id = selected
                     if (id == null) Empty("Select a dispatch")
-                    else DispatchDetail(model, id, null, { editing = id }, { checklistFor = id })
+                    else DispatchDetail(model, id, null, { editing = id }, { checklistFor = id }, { releasing = id })
                 }
             }
         } else {
@@ -114,7 +124,8 @@ fun DispatchesScreen(model: AppModel) {
             if (id == null) DispatchList(model, null, onOpen = { selected = it }, onNew = { editing = NEW })
             else {
                 BackHandler { selected = null }
-                DispatchDetail(model, id, onBack = { selected = null }, { editing = id }, { checklistFor = id })
+                DispatchDetail(model, id, onBack = { selected = null }, { editing = id }, { checklistFor = id },
+                    { releasing = id })
             }
         }
     }
@@ -185,7 +196,8 @@ private fun DispatchCard(d: Dispatch, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun DispatchDetail(model: AppModel, id: Int, onBack: (() -> Unit)?, onEdit: () -> Unit, onChecklist: () -> Unit) {
+private fun DispatchDetail(model: AppModel, id: Int, onBack: (() -> Unit)?, onEdit: () -> Unit, onChecklist: () -> Unit,
+                           onRelease: () -> Unit) {
     val state = rememberLoad(model, "dispatch-$id") { model.repo.dispatch(id) to model.repo.lines(id) }
     val docs = rememberLoad(model, "dispatch-docs-$id") { model.repo.documents("dispatch", id) }
     var completing by remember { mutableStateOf(false) }
@@ -211,7 +223,7 @@ private fun DispatchDetail(model: AppModel, id: Int, onBack: (() -> Unit)?, onEd
             StatusChip(d.status)
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (d.status == "Planned") OutlinedButton(onClick = { confirmStart = true }) { Text("▶ Start trip") }
+            if (d.status == "Planned") OutlinedButton(onClick = onRelease) { Text("▶ Release (gate)") }
             if (d.status == "In transit") Button(onClick = { completing = true }) { Text("✓ Complete trip") }
             if (d.status == "In transit") OutlinedButton(onClick = { logging = true }) { Text("Log event") }
             OutlinedButton(onClick = onChecklist) { Text("Checklist ${d.checksDone}/21") }

@@ -133,6 +133,38 @@ data class Doc(val id: Int, val title: String, val type: String, val owner: Stri
                val mime: String, val size: Int, val expiry: String, val uploadedBy: String, val uploadedAt: String,
                val storagePath: String)
 
+/** What actually leaves at the gate (may differ from the plan). */
+data class Actual(val vehicleId: Int, val trailerId: Int?, val driverId: Int, val coDriverId: Int?) {
+    fun json(): JSONObject = JSONObject().put("vehicle_id", vehicleId).put("trailer_id", trailerId ?: JSONObject.NULL)
+        .put("driver_id", driverId).put("co_driver_id", coDriverId ?: JSONObject.NULL)
+}
+
+/** A document read at the gate; the phone never receives the vault's number for it. */
+data class RecheckItem(val key: String, val ownerType: String, val ownerId: Int, val owner: String, val docCode: String,
+                       val label: String, val inVault: Boolean) {
+    fun json(): JSONObject = JSONObject().put("key", key).put("owner_type", ownerType).put("owner_id", ownerId)
+        .put("doc_code", docCode)
+}
+
+data class GateCheck(val no: Int, val name: String, val result: String, val detail: String)
+
+data class VaultDoc(val code: String, val label: String, val required: Boolean, val expires: Boolean,
+                    val number: String, val expiry: String, val version: Int, val daysLeft: Int?)
+
+val VAULT_TYPES = mapOf(
+    "vehicle" to listOf("INSURANCE_SONAS" to "Insurance (SONAS)", "CONTROLE_TECHNIQUE" to "Contrôle technique",
+        "PROVINCIAL_VIGNETTE" to "Provincial vignette", "CARTE_ROSE" to "Carte rose (registration)",
+        "TRANSPORT_PERMIT" to "Transport permit", "CROSS_BORDER_PERMIT" to "Cross-border permit"),
+    "trailer" to listOf("TRAILER_INSURANCE" to "Trailer insurance", "TRAILER_CONTROLE_TECHNIQUE" to "Trailer contrôle technique",
+        "TRAILER_CARTE_ROSE" to "Trailer carte rose", "TRAILER_PERMIT" to "Trailer permit"),
+    "driver" to listOf("NATIONAL_DRIVING_LICENSE" to "National driving licence", "GOCONGO_INTERNAL_PERMIT" to "GoCongo internal permit",
+        "SIX_MONTH_REEVALUATION_CERT" to "6-month re-evaluation", "MEDICAL_FITNESS_CERT" to "Medical fitness",
+        "DEFENSIVE_DRIVING_CERT" to "Defensive driving", "NATIONAL_ID_PASSPORT" to "National ID / passport"),
+)
+val NO_EXPIRY = setOf("CARTE_ROSE", "TRAILER_CARTE_ROSE")
+val SUBSTITUTION_REASONS = listOf("BREAKDOWN", "DOCUMENT_HOLD", "DRIVER_UNAVAILABLE", "IN_WORKSHOP", "CAPACITY_CHANGE",
+    "OPERATIONAL_REQUEST", "OTHER")
+
 /** Everything the screens need, over the Supabase client. */
 class Repo(val api: Supabase) {
 
@@ -192,6 +224,54 @@ class Repo(val api: Supabase) {
     suspend fun logTripEvent(dispatchId: Int, type: String, location: String, details: String, delayMins: Double) {
         api.rpc("log_trip_event", JSONObject().put("p_id", dispatchId).put("p_type", type).put("p_at", now())
             .put("p_location", location).put("p_details", details).put("p_delay_mins", delayMins))
+    }
+
+    // ── gate recheck and release (the server runs the 6 checks) ──
+    suspend fun recheckItems(a: Actual): List<RecheckItem> {
+        val arr = JSONArray(api.rpc("recheck_items", JSONObject().put("p_vehicle", a.vehicleId)
+            .put("p_trailer", a.trailerId ?: JSONObject.NULL).put("p_driver", a.driverId)
+            .put("p_co_driver", a.coDriverId ?: JSONObject.NULL)).ifBlank { "[]" })
+        return arr.map { RecheckItem(it.str("key"), it.str("owner_type"), it.int("owner_id"), it.str("owner"),
+            it.str("doc_code"), it.str("label"), it.optBoolean("in_vault")) }
+    }
+
+    /** Which of these documents' numbers appear in the scanned text: {key: number}. */
+    suspend fun matchScan(items: List<RecheckItem>, text: String): Map<String, String> {
+        val o = JSONObject(api.rpc("match_scan", JSONObject().put("p_items", JSONArray(items.map { it.json() }))
+            .put("p_text", text)).ifBlank { "{}" })
+        return o.keys().asSequence().associateWith { o.getString(it) }
+    }
+
+    suspend fun runGateChecks(dispatchId: Int, a: Actual, entered: Map<String, String>, trailerPlate: String,
+                              pouchCode: String, pouchPlate: String): List<GateCheck> {
+        val arr = JSONArray(api.rpc("run_gate_checks", JSONObject().put("p_id", dispatchId).put("p_actual", a.json())
+            .put("p_entered", JSONObject(entered)).put("p_trailer_plate", trailerPlate).put("p_pouch_code", pouchCode)
+            .put("p_pouch_plate", pouchPlate).put("p_at", now())))
+        return arr.map { GateCheck(it.int("check_no"), it.str("check_name"), it.str("result"), it.str("detail")) }
+    }
+
+    /** Release after a passing recheck: returns the gate pass number. */
+    suspend fun releaseDispatch(dispatchId: Int, a: Actual, reason: String, note: String): String =
+        api.rpc("release_dispatch", JSONObject().put("p_id", dispatchId).put("p_actual", a.json())
+            .put("p_reason", reason).put("p_note", note).put("p_at", now())).trim().trim('"')
+
+    // ── compliance vault ──
+    suspend fun vaultList(ownerType: String, ownerId: Int): List<VaultDoc> =
+        JSONArray(api.rpc("vault_list", JSONObject().put("p_type", ownerType).put("p_id", ownerId)).ifBlank { "[]" }).map {
+            VaultDoc(it.str("doc_code"), it.str("label"), it.optBoolean("required"), it.optBoolean("expires"),
+                it.str("document_number"), it.str("expiry_date").take(10), it.int("version"), it.intOrNull("days_left"))
+        }
+
+    /** Upload the scan, then add it as the document's new ACTIVE version (the old one is archived). */
+    suspend fun addVaultVersion(ownerType: String, ownerId: Int, code: String, number: String, issue: String,
+                                expiry: String, bytes: ByteArray, filename: String, scanned: Boolean): Int {
+        val path = store(bytes, filename, "image/jpeg")
+        val p = JSONObject().put("owner_type", ownerType).put("owner_id", ownerId).put("doc_code", code)
+            .put("document_number", number).put("issue_date", issue).put("expiry_date", expiry).put("storage_path", path)
+            .put("filename", filename).put("mime", "image/jpeg").put("size_bytes", bytes.size)
+            .put("sha256", com.fleetmanagerpro.office.ui.sha256(bytes)).put("capture_mode", if (scanned) "SCAN" else "FILE_UPLOAD")
+            .put("at", now())
+        return api.rpc("add_vault_version", JSONObject().put("p", p)).trim().toInt()
     }
 
     suspend fun setRegularDriver(vehicleId: Int, driverId: Int?) {
