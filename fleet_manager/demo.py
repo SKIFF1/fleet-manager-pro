@@ -357,6 +357,10 @@ def _trip_events(db: Database, rnd: random.Random) -> None:
         ev(d["id"], "RETURNED_BASE", back)
         closed = d["id"] not in pending
         km = d["distance_km"] or 0
+        if not db.one("SELECT 1 AS x FROM trip_sheets WHERE dispatch_id=?", (d["id"],)):  # completing makes one
+            db.x("""INSERT INTO trip_sheets (dispatch_id, vehicle_id, driver_id, date, start_odometer, end_odometer,
+                    fuel_litres, status) VALUES (?,?,?,?,?,?,?,'Closed')""",
+                 (d["id"], d["vehicle_id"], d["driver_id"], d["date"], 0, km, round(km / 3.0, 1)))
         db.x("""UPDATE trip_sheets SET actual_departure_at=?, actual_arrival_destination_at=?, actual_return_to_base_at=?,
                 total_checkpoint_delay_mins=?, total_loading_unloading_mins=?, actual_fuel_issued_l=fuel_litres,
                 post_trip_refuel_l=0, actual_payload_t=?, waybill_number=?, delivery_note_signed=1,
