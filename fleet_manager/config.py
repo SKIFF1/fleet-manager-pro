@@ -42,13 +42,14 @@ DEFAULT_SPEED_LIMIT = 80      # km/h, per-vehicle override in vehicle settings
 TRACK_SYNC_SECONDS = 60       # default live-tracking poll interval (changeable in Tracking services)
 TRACK_HTTP_TIMEOUT = 15       # seconds per request to a tracking service
 PRODUCT_LINES = ("Bananas", "Beverages", "Dry Goods", "Frozen", "Fresh Produce", "General")
-TRUCK_TYPES = ("Tractor_Horse", "Rigid_Truck")
-TRUCK_TYPE_LABELS = {"Tractor_Horse": "Horse (tractor unit)", "Rigid_Truck": "Rigid truck"}
-TRAILER_TYPES = ("Flatbed", "Tipper", "Lowbed", "Box", "Tanker")
-TRAILER_STATUSES = ("Active", "In workshop", "Retired")
-ASSET_PREFIX = {"Tractor_Horse": "HRS", "Rigid_Truck": "RGD", "trailer": "TRL"}
+TRUCK_TYPES = ("Tractor_Horse", "Rigid_Truck", "Unclassified")
+TRUCK_TYPE_LABELS = {"Tractor_Horse": "Horse (tractor unit)", "Rigid_Truck": "Rigid truck",
+                     "Unclassified": "Unclassified"}
+TRAILER_TYPES = ("Flatbed", "Tipper", "Lowbed", "Box", "Tanker", "Cattle", "Other")
+TRAILER_STATUSES = ("Active", "In workshop", "Not inspected", "Retired")
+ASSET_PREFIX = {"Tractor_Horse": "HRS", "Rigid_Truck": "RGD", "Unclassified": "RGD", "trailer": "TRL"}
 VEHICLE_TYPES = ("Heavy duty", "Light duty", "Service van", "Utility")
-VEHICLE_STATUSES = ("Active", "In workshop", "Retired")
+VEHICLE_STATUSES = ("Active", "In workshop", "Not inspected", "Retired")
 UNITS = ("t", "kg", "L", "m\u00b3", "pallets", "cartons", "crates", "bags", "bunches", "units")
 DOC_TYPES = ("Trailer pairing confirmation", "Waybill / loading manifest", "HOD request", "Off-site authorization",
              "Gate pass", "Accident report", "Driver licence", "ID / passport", "Medical certificate", "Training certificate", "Credentials / permit",
@@ -79,7 +80,7 @@ TONES = {
     "PASS": "ok", "FAIL": "bad", "ISSUED_TO_DRIVER": "warn", "DISPATCH_SAFE": "ok",
     "Met": "ok", "Missed": "bad", "Urgent": "bad", "High": "warn", "ON HOLD": "bad", "EVAL OVERDUE": "bad",
     "EXPIRED": "bad", "EXPIRING SOON": "warn", "Valid": "ok", "Archived": "idle", "No expiry": "ok", "Not checked": "idle", "N/A": "idle",
-    "Retired": "idle", "Offline": "bad", "Disabled": "idle", "No data": "idle",
+    "Retired": "idle", "Not inspected": "idle", "Offline": "bad", "Disabled": "idle", "No data": "idle",
     "OVERDUE": "bad", "Fail": "bad", "Cancelled": "idle", "Suspended": "bad", "Left": "idle",
     "Expired": "bad", "CHECK": "bad", "Good": "ok", "Watch": "warn", "Poor": "bad", "Delivered": "ok",
     "Partial": "warn", "Failed": "bad",
@@ -361,10 +362,20 @@ CREATE TABLE IF NOT EXISTS work_orders (
 CREATE TABLE IF NOT EXISTS mobile_imports (
   external_id TEXT PRIMARY KEY, kind TEXT, vehicle_reg TEXT DEFAULT '', driver TEXT DEFAULT '',
   received_at TEXT, imported_at TEXT, status TEXT DEFAULT '', message TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS fleet_audit_imports (
+  id INTEGER PRIMARY KEY, source_filename TEXT NOT NULL, site TEXT DEFAULT '', report_date TEXT,
+  imported_at TEXT NOT NULL, report_data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS fleet_audit_rows (
+  id INTEGER PRIMARY KEY, import_id INTEGER NOT NULL REFERENCES fleet_audit_imports(id) ON DELETE CASCADE,
+  sheet_name TEXT NOT NULL, source_row INTEGER NOT NULL, payload TEXT NOT NULL,
+  source_category TEXT DEFAULT '', source_gcf_no TEXT DEFAULT '', source_internal_no TEXT DEFAULT '',
+  source_plate TEXT DEFAULT '', source_status TEXT DEFAULT '', canonical_type TEXT DEFAULT '',
+  canonical_id INTEGER, UNIQUE(import_id, sheet_name, source_row));
 CREATE INDEX IF NOT EXISTS idx_gps ON gps_points(vehicle_id, ts);
 CREATE INDEX IF NOT EXISTS idx_updates ON vehicle_updates(vehicle_id, ts);
 CREATE INDEX IF NOT EXISTS idx_docs ON documents(entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS idx_lines ON dispatch_lines(dispatch_id);
 CREATE INDEX IF NOT EXISTS idx_stops ON dispatch_stops(dispatch_id);
 CREATE INDEX IF NOT EXISTS idx_vault_owner ON compliance_documents(owner_type, owner_id, doc_code, status);
+CREATE INDEX IF NOT EXISTS idx_fleet_audit_rows_owner ON fleet_audit_rows(canonical_type, canonical_id);
 """

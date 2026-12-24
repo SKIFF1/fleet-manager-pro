@@ -222,6 +222,12 @@ def dispatch_blockers(db: Database, vehicle_id: int | None, trailer_id: int | No
         if not oid:
             continue
         name = owner_name(db, owner_type, oid)
+        if owner_type in ("vehicle", "trailer"):
+            table = "vehicles" if owner_type == "vehicle" else "trailers"
+            status = db.one(f"SELECT status FROM {table} WHERE id=?", (oid,))
+            if status and status["status"] == "Not inspected":
+                out.append(f"{role} {name} has not been inspected")
+                continue
         hold = refresh_hold(db, owner_type, oid)
         if hold:
             out.append(f"{role} {name} is on {hold}")

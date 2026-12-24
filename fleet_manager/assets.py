@@ -68,7 +68,9 @@ def couple(db: Database, trailer_id: int, vehicle_id: int, *, dispatch_id: int |
     if not t or not v:
         raise ValueError("Unknown trailer or truck")
     if v["truck_type"] != "Tractor_Horse":
-        raise ValueError(f"{unit_label(v['asset_code'], v['reg'])} is a rigid truck; only a horse pulls a trailer.")
+        if v["truck_type"] == "Rigid_Truck":
+            raise ValueError(f"{unit_label(v['asset_code'], v['reg'])} is a rigid truck; only a horse pulls a trailer.")
+        raise ValueError(f"{unit_label(v['asset_code'], v['reg'])} is not classified as a tractor horse.")
     if t["current_vehicle_id"] == vehicle_id:
         return []
     notes = []

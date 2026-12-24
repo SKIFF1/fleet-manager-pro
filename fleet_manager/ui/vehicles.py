@@ -3,7 +3,7 @@ from typing import Any, Callable
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout,
-                               QHBoxLayout, QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox,
+                               QFileDialog, QHBoxLayout, QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea, QSpinBox,
                                QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from .. import assets, planning
@@ -113,6 +113,7 @@ class VehiclesTab(QWidget):
         bar.addWidget(self.track_filter)
         bar.addWidget(self.count)
         bar.addWidget(button("Export CSV", lambda: export_table_csv(self, self.table, "vehicles"), "ghost"))
+        bar.addWidget(button("Import fleet report...", self.import_fleet_report, "ghost"))
         bar.addWidget(button("+  New vehicle", self.add, "primary"))
 
         self.table = make_table()
@@ -145,6 +146,43 @@ class VehiclesTab(QWidget):
         self.timer.setInterval(30_000)
         self.timer.timeout.connect(self._tick)
         self.timer.start()
+
+    def import_fleet_report(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Import fleet report", "", "Excel workbook (*.xlsx)")
+        if not path:
+            return
+        from ..fleet_report_import import import_fleet_report, read_fleet_report
+        try:
+            report = read_fleet_report(path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Import fleet report", f"Could not read the report:\n{exc}")
+            return
+        trucks = sum(sheet == "Trucks" for sheet, _, _ in report.asset_rows)
+        unplated = sum(not str(row.get("plate") or "").strip() for _, _, row in report.asset_rows)
+        message = (f"Report: {report.filename}\nSite: {report.site or 'not recorded'}\n"
+                   f"Report date: {report.report_date or 'not recorded'}\n\n"
+                   f"Vehicles: {report.counts['vehicles']} (including {trucks} unclassified trucks)\n"
+                   f"Trailers: {report.counts['trailers']}\nDrivers: {report.counts['drivers']}\n"
+                   f"Document register rows: {report.counts['documents']}\n"
+                   f"Open fault rows: {report.counts['faults']}\n\n"
+                   f"{unplated} assets have no source plate; the importer will assign temporary identifiers. "
+                   "All workbook tabs and their source rows will be retained for audit. The document register "
+                   "does not include document files; vehicle faults become open work orders, while trailer faults "
+                   "remain in the audit register. Empty dispatch/trip tabs create no records. Import requires an "
+                   "empty fleet register and never overwrites existing assets.\n\n"
+                   "Import into this database?")
+        if QMessageBox.question(self, "Import fleet report", message) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            result = import_fleet_report(self.db, report)
+        except Exception as exc:
+            QMessageBox.warning(self, "Import fleet report", f"Import failed; no data was committed:\n{exc}")
+            return
+        self.on_change()
+        QMessageBox.information(
+            self, "Import fleet report",
+            f"Imported {result['vehicles']} vehicles, {result['trailers']} trailers, {result['drivers']} drivers, "
+            f"and {result['work_orders']} vehicle fault work orders. Retained {result['report_rows']} source rows.")
 
     # ───────────── detail panel construction ─────────────
     def _build_detail(self) -> QWidget:

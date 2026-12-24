@@ -250,6 +250,8 @@ def read_plan(db: Database, path: Path | str) -> tuple[list[PlannedDispatch], li
             problems.append((n, f"Truck '{_text(v.get('truck'))}' is not in the fleet."))
         elif truck["status"] == "Retired":
             problems.append((n, f"Truck {truck_label[truck['id']]} is retired."))
+        elif truck["status"] == "Not inspected":
+            problems.append((n, f"Truck {truck_label[truck['id']]} has not been inspected."))
         tname = _text(v.get("trailer"))
         trailer = trailers.get(tname.replace(" ", "").upper()) if tname else None
         if tname and not trailer:

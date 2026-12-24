@@ -101,3 +101,13 @@ def test_missing_columns(db, tmp_path):
     wb.save(tmp_path / "x.xlsx")
     plan, problems = plan_import.read_plan(db, tmp_path / "x.xlsx")
     assert plan == [] and "Missing column(s): Product, Unit, Quantity" in problems[0][1]
+
+
+def test_not_inspected_truck_is_not_available_for_import(db, tmp_path):
+    db.x("UPDATE vehicles SET status='Not inspected' WHERE id=1")
+    path = plan_import.write_template(db, tmp_path / "plan.xlsx")
+    _fill(path, [{"date": "2026-12-01", "truck": "ABC 1234", "driver": "Tendai Moyo",
+                  "product": "Maize", "unit": "t", "quantity": 1}])
+    plan, problems = plan_import.read_plan(db, path)
+    assert plan == []
+    assert any("has not been inspected" in message for _, message in problems)

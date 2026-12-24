@@ -131,6 +131,13 @@ Forgotten admin password: `python -m fleet_manager --reset-password USERNAME` (a
     your network has no IPv6) and keep schema **`fleet`** so the tables are not exposed through Supabase's
     public web API.
   - **Copy current data here…** moves an existing local database to the server.
+- **Import a fleet report**: in **Fleet › Vehicles**, choose **Import fleet report…** and select the Excel
+  report. The importer adds vehicle and trailer records to an empty fleet register and retains every workbook
+  tab and source row in the `fleet_audit_imports` / `fleet_audit_rows` tables. Report-only document and fault
+  details remain audit data (document rows are not scans; vehicle fault rows also create open work orders);
+  trailer faults remain audit-only, and empty dispatch and trip tabs create no records.
+  Trucks are left **Unclassified** until their tractor/rigid type is reviewed, and assets marked **Not inspected**
+  remain blocked at dispatch checks.
 
 Connection settings are saved per Windows user in `%USERPROFILE%\.fleet_manager\connection.json`
 (including the password, so protect the account). `FLEET_PG_DSN` / `FLEET_PG_SCHEMA` or `FLEET_DB`
